@@ -9,6 +9,77 @@ private fun Shift.title() = "СМЕНА " + (number?.let { "№$it" } ?: date(st
 
 private fun pctText(part: Long, whole: Long) = pctOf(part, whole)?.let { " (${pct(it)})" } ?: ""
 
+// ---------- Текстовая графика для Telegram ----------
+
+/** Шкала из 10 делений: ▰▰▰▰▰▰▰▱▱▱. Больше 100% — полная шкала. */
+fun bar(frac: Double, width: Int = 10): String {
+    val n = Math.round(frac.coerceIn(0.0, 1.0) * width).toInt()
+    return "▰".repeat(n) + "▱".repeat(width - n)
+}
+
+/** Мини-график: ▁▂▃▄▅▆▇█ по максимуму; ноль — «·», нет данных — пробел. */
+fun spark(values: List<Long?>): String {
+    val top = values.filterNotNull().maxOrNull()?.takeIf { it > 0 } ?: return values.joinToString("") { if (it == null) " " else "·" }
+    return values.joinToString("") { v -> when { v == null -> " "; v <= 0 -> "·"; else -> "▁▂▃▄▅▆▇█"[((v * 8 - 1) / top).toInt().coerceIn(0, 7)].toString() } }
+}
+
+/** Отклонение от обычного: «+15% ▲», «−8% ▼», «≈». [higherIsBetter] — для ожидания меньше лучше. */
+private fun delta(d: Double, higherIsBetter: Boolean = true): String = when {
+    kotlin.math.abs(d) < 5 -> "≈ обычно"
+    else -> (if (d > 0) "+" else "−") + pct1(kotlin.math.abs(d)) + " " + (if ((d > 0) == higherIsBetter) "▲" else "▼")
+}
+
+/** Доход по часам с начала смены: по часу на символ, только заказы с известным временем. */
+fun State.hourly(shift: Shift, now: Long): List<Long> {
+    val end = shift.end ?: now
+    val n = ((end - shift.start + HOUR - 1) / HOUR).toInt().coerceIn(0, 24)
+    val sums = LongArray(n)
+    for (o in ordersOf(shift)) { val e = o.endAt ?: continue; val i = ((e - shift.start) / HOUR).toInt(); if (i in 0 until n) sums[i] += o.income }
+    return sums.toList()
+}
+
+private fun State.hourlyLine(shift: Shift, now: Long): String? {
+    val h = hourly(shift, now)
+    if (h.size < 2 || h.all { it == 0L }) return null
+    val best = h.indices.maxBy { h[it] }
+    val from = shift.start + best * HOUR
+    return "🕐 По часам: <code>${spark(h)}</code> · лучший ${clock(from)}–${clock(from + HOUR)}: ${rub(h[best])}" +
+        if (ordersOf(shift).any { it.endAt == null }) " (без заказов задним числом)" else ""
+}
+
+/** Заказ против обычного по всей истории; null — для сравнения меньше 10 заказов. */
+private fun State.vsUsual(o: Order): String? {
+    val ref = orders.filter { it.id != o.id && it.checked }
+    if (ref.size < 10) return null
+    val g = gaps()
+    val lines = mutableListOf<String>()
+    val avgPay = ref.sumOf { it.income } / ref.size
+    if (avgPay > 0) lines += "${"Получено".padEnd(12)}${rub(o.income)} · ${delta((o.income - avgPay) * 100.0 / avgPay)}"
+    val rm = ref.filter { it.meters != null && it.meters > 0 }
+    val mKm = o.meters?.takeIf { it > 0 }
+    if (mKm != null && rm.size >= 10) {
+        val mine = divR(o.income * 1000, mKm.toLong()); val usual = divR(rm.sumOf { it.income } * 1000, rm.sumOf { it.meters!!.toLong() })
+        if (usual > 0) lines += "${"За км".padEnd(12)}${rubK(mine)} · ${delta((mine - usual) * 100.0 / usual)}"
+    }
+    val rd = ref.filter { it.durationSec != null && it.durationSec > 0 }
+    val dur = o.durationSec?.takeIf { it > 0 }
+    if (dur != null && rd.size >= 10) {
+        val mine = divR(o.income * 3600, dur.toLong()); val usual = divR(rd.sumOf { it.income } * 3600, rd.sumOf { it.durationSec!!.toLong() })
+        if (usual > 0) lines += "${"Час поездки".padEnd(12)}${rub(mine)} · ${delta((mine - usual) * 100.0 / usual)}"
+    }
+    val gap = g.before[o.id]
+    val gs = ref.mapNotNull { g.before[it.id] }.sorted()
+    if (gap != null && gs.size >= 10) {
+        val med = gs[gs.size / 2]
+        lines += "${"Ожидание".padEnd(12)}${hm(gap)} · " + when {
+            med <= 0 -> "обычно ${hm(med)}"
+            gap >= med * 2 -> "в ${String.format(java.util.Locale.ROOT, "%.1f", gap.toDouble() / med).replace('.', ',')} раза дольше обычного ⚠"
+            else -> delta((gap - med) * 100.0 / med, higherIsBetter = false)
+        }
+    }
+    return lines.takeIf { it.isNotEmpty() }?.joinToString("\n", "📐 <b>Против обычного</b> (по ${ref.size} заказам)\n<code>", "</code>")
+}
+
 /** Блок «цель, норма, прогноз» — общий для отчёта по заказу и /status. */
 private fun State.goalBlock(shift: Shift, now: Long): String {
     val st = stats(shift, now)
@@ -16,10 +87,13 @@ private fun State.goalBlock(shift: Shift, now: Long): String {
     val cmp = compare(shift, now)
     return buildString {
         appendLine("🎯 <b>Цель и прогноз</b>")
-        appendLine("Цель ${rub(shift.goal)}: ${pct1(st.net * 100.0 / shift.goal)} · осталось ${rub(maxOf(0L, shift.goal - st.net))}")
+        appendLine("<code>Цель    ${bar(st.net.toDouble() / shift.goal)}</code> ${pct1(st.net * 100.0 / shift.goal)}")
+        appendLine("Цель ${rub(shift.goal)}: ${rub(st.net)} · осталось ${rub(maxOf(0L, shift.goal - st.net))}" +
+            (st.avgPayout?.takeIf { it > 0 && st.net < shift.goal && shift.end == null }?.let { " ≈ ${(shift.goal - st.net + it - 1) / it} заказов" } ?: ""))
         shift.histNorm?.let { appendLine("Историческая норма ${rub(it)} (${shift.histNormN} смен): ${pct1(st.net * 100.0 / it)}") }
         if (fc != null && shift.end == null) {
-            append("Прогноз к ${clock(shift.plannedEnd)}: <b>${rub(fc.netAtEnd)}</b> чистыми (${pct1(fc.goalPct)})")
+            appendLine("<code>Прогноз ${bar(fc.goalPct / 100)}</code> ${pct1(fc.goalPct)}")
+            append("Прогноз к ${clock(shift.plannedEnd)}: <b>${rub(fc.netAtEnd)}</b> чистыми")
             appendLine(fc.needPerHour?.takeIf { !fc.onTrack }?.let { " · нужно ${rub(it)}/ч" } ?: "")
             if (fc.pessNet != null && fc.optNet != null)
                 appendLine("Сценарии: ${rub(fc.pessNet)} – ${rub(fc.optNet)}" + if (fc.scenarioN < 10) " (условно, по ${fc.scenarioN} сменам)" else " (по ${fc.scenarioN} сменам)")
@@ -36,7 +110,12 @@ private fun State.shiftBlock(shift: Shift, now: Long): String {
         appendLine("На линии: ${hm(st.elapsedSec)} · Заказов: ${st.orders}" + if (st.waiting > 0) " (ждут данных: ${st.waiting})" else "")
         appendLine("Выручка: ${rub(st.gross)} · После удержаний: ${rubK(st.income)}")
         appendLine("Чистыми: <b>${rub(st.net)}</b>" + (if (st.preliminary) " (предварительно)" else "") + " · С пассажирами: ${km(st.meters)}")
-        st.loadPct?.let { append("Загрузка: ${pct1(it)} · вне поездок ${hm(st.outsideSec)}") }
+        st.loadPct?.let { appendLine("Загрузка: ${pct1(it)} · вне поездок ${hm(st.outsideSec)}") }
+        hourlyLine(shift, now)?.let { appendLine(it) }
+        // Темп последнего часа против среднего часа смены.
+        val lastHour = ordersOf(shift).filter { it.endAt != null && it.endAt > now - HOUR && it.endAt <= now }.sumOf { it.income }
+        if (shift.end == null && st.elapsedSec >= 2 * 3600 && st.perHour != null && st.perHour > 0)
+            appendLine("Последний час: ${rub(lastHour)} · средний час смены ${rub(st.perHour)} · ${delta((lastHour - st.perHour) * 100.0 / st.perHour)}")
     }.trimEnd()
 }
 
@@ -68,6 +147,12 @@ fun State.orderReport(shift: Shift, o: Order, now: Long, before: ShiftStats?): S
             val gap = (o.endAt - prevEnd) / 1000
             appendLine("С прошлого заказа прошло ${hm(gap)}, из них поездка — ${hm(o.durationSec)}")
         } else if (o.endAt == null) appendLine("Время заказа неизвестно: загружен задним числом.")
+        vsUsual(o)?.let { appendLine(); appendLine(it) }
+        val best = os.maxByOrNull { it.income }
+        if (os.size >= 3 && best != null) appendLine(
+            if (best.id == o.id) "🏆 Лучший заказ смены по выплате"
+            else "🏆 Лучший заказ смены: №${os.indexOf(best) + 1}" + (best.endAt?.let { " в ${clock(it)}" } ?: "") + " · ${rub(best.income)}" + (best.tariff?.let { " · $it" } ?: ""),
+        )
         appendLine()
         appendLine(shiftBlock(shift, now))
         appendLine()
@@ -200,6 +285,109 @@ fun State.vehiclesCsv() = (listOf("car;shifts;orders;net") + (settings.cars + sh
     val ss = shifts.filter { it.car == car && it.end != null }
     csv(car, ss.size, ss.sumOf { ordersOf(it).size }, money(ss.sumOf { stats(it, it.end!!).net }))
 }).joinToString("\n")
+
+// ---------- Недельный отчёт ----------
+
+fun State.weekReport(start: Long): String {
+    val w = week(start); val prev = week(start - 7 * DAY)
+    val days = listOf("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+    fun cmp(now: Long, was: Long) = if (was > 0) " (${if (now >= was) "+" else "−"}${pct1(kotlin.math.abs(now - was) * 100.0 / was)} к прошлой)" else ""
+    return buildString {
+        appendLine("📅 <b>НЕДЕЛЯ ${date(start).substringBefore(',')} – ${date(start + 6 * DAY).substringBefore(',')}</b>")
+        if (w.shifts.isEmpty()) { append("Смен на этой неделе не было."); return@buildString }
+        appendLine("Смен: ${w.shifts.size} · на линии ${String.format(java.util.Locale.ROOT, "%.1f", w.hours).replace('.', ',')} ч · заказов: ${w.orders}")
+        appendLine("После удержаний: ${rub(w.income)}" + cmp(w.income, prev.income))
+        appendLine("Чистыми: <b>${rub(w.net)}</b>" + cmp(w.net, prev.net))
+        w.perHour?.let { appendLine("В час: ${rub(it)}" + (prev.perHour?.let { p -> cmp(it, p) } ?: "")) }
+        appendLine("Цель закрыта в ${w.goalsHit} из ${w.shifts.size} смен")
+        appendLine()
+        appendLine("<code>" + days.indices.joinToString("\n") { d ->
+            val v = w.byDay[d]
+            days[d] + "  " + (v?.let { bar(it.toDouble() / (w.byDay.filterNotNull().maxOrNull()?.takeIf { m -> m > 0 } ?: 1L)) + "  " + rub(it) } ?: "—")
+        } + "</code>")
+        val worked = w.byDay.withIndex().filter { it.value != null }
+        if (worked.size >= 2) {
+            val best = worked.maxBy { it.value!! }; val worst = worked.minBy { it.value!! }
+            appendLine("Лучший день: ${days[best.index]} · ${rub(best.value!!)} · слабый: ${days[worst.index]} · ${rub(worst.value!!)}")
+        }
+        val os = w.shifts.flatMap { ordersOf(it) }
+        tariffStats(os).filter { it.orders >= 3 && it.perRideHour != null }.maxByOrNull { it.perRideHour!! }
+            ?.let { appendLine("Самый доходный тариф недели: ${it.name} · ${rub(it.perRideHour!!)}/ч поездки (${it.orders} зак.)") }
+    }.trimEnd()
+}
+
+// ---------- Экспорт для ИИ ----------
+
+/**
+ * Один файл для анализа в ChatGPT или Claude: описание полей и оговорок, сводка и три таблицы в рублях.
+ * Токены и служебные id не выгружаются.
+ */
+fun State.aiExport(now: Long): String {
+    val g = gaps()
+    val done = shifts.filter { it.end != null }.sortedBy { it.start }
+    val full = done.filter { it.end!! - it.start >= COMPARABLE_MS }.map { stats(it, it.end!!) }
+    fun num(sh: Shift) = sh.number?.toString() ?: ("и" + dateIso(sh.start).substring(0, 10))
+    fun r1(x: Double?) = x?.let { String.format(Locale.ROOT, "%.1f", it) }
+    return buildString {
+        appendLine("# Рабство Яндекса — выгрузка для анализа")
+        appendLine()
+        appendLine("Сформировано ${dateIso(now)} МСК. Деньги — в рублях с копейками (точка — десятичный разделитель), время — московское, таблицы — CSV через «;».")
+        appendLine()
+        appendLine("## Как читать")
+        appendLine("- «Выручка» — сколько заплатил пассажир. «Получено» — выплата водителю после удержаний Яндекса, парка и налога, плюс чаевые.")
+        appendLine("- «Чистыми» — получено минус топливо, покупка смены и прочие расходы. Если топливо_факт = нет, топливо плановое и прибыль расчётная.")
+        appendLine("- Режим: «покупка» — купленная смена (фиксированная плата, ниже комиссия Яндекса, выше комиссия парка), «комиссия» — обычный режим.")
+        appendLine("- Смены с номером «и…» собраны из отчёта парка: их начало — подача первого заказа, ожидание первого заказа не учтено.")
+        appendLine("- Время заказа «неизвестно» — заказ загружен по скриншоту задним числом; для анализа по часам такие заказы не годятся.")
+        appendLine("- ожидание_до_мин — минуты без пассажира перед заказом (от конца прошлого или начала смены), без подтверждённых перерывов.")
+        appendLine("- Смены короче 6 часов в нормы и сравнения приложения не входят, но в таблице есть.")
+        appendLine()
+        appendLine("## Настройки")
+        val st = settings
+        appendLine("Цель чистыми: будни ${money(st.goalWeekday)}, выходные ${money(st.goalWeekend)}. Покупка смены ${money(st.buyCost)}. Плановое топливо ${money(st.fuel)}. " +
+            "Ночная смена — с ${st.nightStartHour}:00. Плановая длительность ${st.shiftHours} ч. Автомобили: ${st.cars.joinToString(", ")}.")
+        appendLine()
+        appendLine("## Сводка")
+        appendLine("Завершённых смен: ${done.size}, из них от 6 часов: ${full.size}. Заказов: ${orders.size}.")
+        if (full.isNotEmpty()) {
+            appendLine("Средняя чистая прибыль за смену от 6 часов: ${money(full.sumOf { it.net } / full.size)}.")
+            full.mapNotNull { it.perHour }.takeIf { it.isNotEmpty() }?.let { appendLine("Средний доход после удержаний в час: ${money(it.sum() / it.size)}.") }
+        }
+        active?.let { appendLine("Сейчас идёт смена ${num(it)} с ${clock(it.start)}.") }
+        appendLine()
+        appendLine("## Смены")
+        appendLine("```csv")
+        appendLine("смена;дата;начало;конец;машина;режим;часов;перерывы_мин;заказов;выручка;получено;топливо;топливо_факт;покупка_смены;прочие_расходы;чистыми;получено_в_час;чистыми_в_час;загрузка_проц;км_с_пассажиром;км_по_одометру;цель")
+        for (sh in shifts.sortedBy { it.start }) {
+            val x = stats(sh, sh.end ?: now)
+            appendLine(csv(num(sh), dateIso(sh.start).substring(0, 10), clock(sh.start), sh.end?.let { clock(it) } ?: "идёт", sh.car, if (sh.bought) "покупка" else "комиссия",
+                r1(x.elapsedSec / 3600.0), x.breakSec / 60, x.orders, money(x.gross), money(x.income), money(x.fuel), if (x.fuelActual) "да" else "нет",
+                money(x.buyCost), money(x.otherCosts), money(x.net), x.perHour?.let { money(it) }, x.netPerHour?.let { money(it) }, r1(x.loadPct),
+                x.meters / 1000, x.odoKm, money(sh.goal)))
+        }
+        appendLine("```")
+        appendLine()
+        appendLine("## Заказы")
+        appendLine("```csv")
+        appendLine("смена;номер_заказа;завершён;источник_времени;тариф;оплата;выручка;яндекс;парк;другие;получено;чаевые;мин_поездки;км;ожидание_до_мин;суммы_сходятся")
+        for (sh in shifts.sortedBy { it.start }) for (o in ordersOf(sh)) {
+            appendLine(csv(num(sh), o.number, o.endAt?.let { dateIso(it) } ?: "неизвестно",
+                when (o.timeSource) { TimeSource.REPORT -> "отчёт парка"; TimeSource.SCREENSHOT -> "скриншот"; TimeSource.MANUAL -> "вручную"; TimeSource.UNKNOWN -> "неизвестно" },
+                o.tariff, o.payment, money(o.fare), money(o.service), money(o.park), money(o.other), money(o.payout + o.tips), money(o.tips),
+                o.durationSec?.let { r1(it / 60.0) }, o.meters?.let { r1(it / 1000.0) }, g.before[o.id]?.let { r1(it / 60.0) }, if (o.checked) "да" else "нет"))
+        }
+        appendLine("```")
+        if (entries.isNotEmpty()) {
+            appendLine()
+            appendLine("## Расходы и доходы вне заказов")
+            appendLine("```csv")
+            appendLine("смена;время;вид;сумма;тип")
+            val byId = shifts.associateBy { it.id }
+            for (e in entries.sortedBy { it.at }) appendLine(csv(byId[e.shiftId]?.let { num(it) }, dateIso(e.at), e.kind, money(e.amount), if (e.income) "доход" else "расход"))
+            appendLine("```")
+        }
+    }
+}
 
 // ---------- Импорт отчёта парка ----------
 

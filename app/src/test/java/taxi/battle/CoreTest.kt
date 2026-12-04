@@ -242,6 +242,114 @@ class CoreTest {
         assertEquals(1, dayType(sh.start)); assertTrue(sh.isNight(Settings())); assertFalse(shift(at(8)).isNight(Settings()))
     }
 
+    @Test fun shiftWithUntimedOrdersIsLeftOutOfBuckets() {
+        val a = shift(at(8), end = at(20), sid = 1)
+        val b = shift(at(32), end = at(44), sid = 2)
+        val s = State(shifts = listOf(a, b), orders = listOf(
+            Order(1, 1, 2000_00, 0, 0, 0, 1500_00, durationSec = 1800, endAt = at(9)),
+            Order(2, 2, 2000_00, 0, 0, 0, 1500_00, durationSec = 1800, endAt = at(33)),
+            Order(3, 2, 2000_00, 0, 0, 0, 1500_00, durationSec = 1800),              // загружен задним числом
+        ))
+        val bk = s.buckets(null, at(50))
+        assertEquals(12 * 3600L, bk.sumOf { it.workedSec })                  // часы только первой смены
+        assertEquals(1500_00L, bk.sumOf { it.income })
+        assertEquals(1 to 1, s.untimed(null))
+        assertTrue(s.hasUntimed(b)); assertFalse(s.hasUntimed(a))
+    }
+
+    @Test fun gapsSkipBreaksAndLengthStatsCountWaitAfterOrder() {
+        // Смена с 8:00, перерыв 9:00–9:20. Заказы: 8:10–8:30 (2 км), 9:40–10:40 (40 км), 11:00–11:20 (5 км).
+        val sh = shift(at(8), end = at(12)).copy(breaks = listOf(Break(at(9), at(9, 20))))
+        val s = State(shifts = listOf(sh), orders = listOf(
+            Order(1, 1, 500_00, 0, 0, 0, 400_00, durationSec = 20 * 60, meters = 2_000, endAt = at(8, 30)),
+            Order(2, 1, 3000_00, 0, 0, 0, 2400_00, durationSec = 60 * 60, meters = 40_000, endAt = at(10, 40)),
+            Order(3, 1, 800_00, 0, 0, 0, 600_00, durationSec = 20 * 60, meters = 5_000, endAt = at(11, 20)),
+        ))
+        val g = s.gaps()
+        assertEquals(10 * 60L, g.before[1L])                                 // от начала смены
+        assertEquals(50 * 60L, g.before[2L])                                 // 70 минут минус 20 минут перерыва
+        assertEquals(50 * 60L, g.after[1L]); assertEquals(20 * 60L, g.after[2L])
+        assertNull(g.after[3L])                                              // последний заказ: ожидание после неизвестно
+        val l = s.lengthStats(s.orders, g)
+        assertEquals(listOf("До 3 км", "3–7 км", "От 30 км"), l.map { it.name })
+        val long = l.last()
+        assertEquals(60_00L, long.perKm)                                     // 2 400 ₽ / 40 км
+        assertEquals(2400_00L, long.perRideHour)
+        assertEquals(1800_00L, long.perHourWithWait)                         // 2 400 ₽ за 60 минут поездки + 20 ожидания
+        assertEquals(20 * 60L, long.avgAfterSec)
+        val v = s.orderView(s.orders[1], g, s.orders)
+        assertEquals(130909L, v.perHourWithGap)                              // 2 400 ₽ за 60 минут поездки + 50 ожидания
+        assertNull(v.comment)                                                // для сравнения меньше 10 заказов — без выводов
+    }
+
+    @Test fun buyCalculatorAndWeekHeatmap() {
+        val r = buyCalc(15_000_00, 30.0, 10.0, 3_200_00)
+        assertEquals(4_500_00L, r.normalCost); assertEquals(4_700_00L, r.boughtCost)
+        assertEquals(-200_00L, r.gain)                                       // при 15 000 ₽ покупка ещё не окупается
+        assertEquals(16_000_00L, r.breakEven)                                // 3 200 ₽ / (30% − 10%)
+        assertNull(buyCalc(15_000_00, 10.0, 12.0, 3_200_00).breakEven)       // при покупке ставка выше — не окупается никогда
+
+        // day0 — пятница. Смена 8:00–20:00, заказ закончился в 9:00.
+        val s = State(shifts = listOf(shift(at(8), end = at(20))), orders = listOf(Order(1, 1, 2000_00, 0, 0, 0, 1500_00, durationSec = 1800, endAt = at(9))))
+        val h = s.heat(at(30))
+        assertEquals(56, h.size)
+        assertEquals(1500_00L, h[4 * 8 + 3].income)                          // пятница, 09–12
+        assertEquals(3600L, h[4 * 8 + 2].workedSec)                          // пятница, 06–09: с 8:00
+        assertEquals(12 * 3600L, h.sumOf { it.workedSec })
+        assertNull(h[0].perHour)                                             // понедельник ночью не работал
+
+        val ai = s.copy(orders = s.orders.map { it.copy(number = "873879", tariff = "Комфорт+") }).aiExport(at(30))
+        assertTrue(ai.contains("## Заказы"))
+        assertTrue(ai.lines().any { it.startsWith("1;873879;2026-12-04 09:00:00;неизвестно;Комфорт+;;2000.00;0.00;0.00;0.00;1500.00;0.00;30.0;;30.0;да") })
+    }
+
+    @Test fun rankAmongFinishedShifts() {
+        val a = shift(at(8), end = at(20), sid = 1)                          // 12 часов
+        val b = shift(at(32), end = at(38), sid = 2)                         // 6 часов
+        val s = State(shifts = listOf(a, b), orders = listOf(
+            Order(1, 1, 10_000_00, 0, 0, 0, 9_000_00, endAt = at(19)),
+            Order(2, 2, 6_000_00, 0, 0, 0, 5_000_00, endAt = at(37)),
+        ))
+        assertEquals(Rank(1, 2, 2), s.rank(a))                               // больше всего чистыми, но медленнее
+        assertEquals(Rank(2, 1, 2), s.rank(b))
+        assertNull(State(shifts = listOf(a), orders = s.orders).rank(a))     // одна смена — сравнивать не с чем
+    }
+
+    @Test fun textGraphicsForTelegram() {
+        assertEquals("▰▰▰▰▰▰▰▱▱▱", bar(0.705))
+        assertEquals("▰▰▰▰▰▰▰▰▰▰", bar(1.4))                                  // больше цели — полная шкала
+        assertEquals("▱▱▱▱▱▱▱▱▱▱", bar(-0.2))                                 // убыток — пустая
+        assertEquals("▁▄·█ ", spark(listOf(100L, 500L, 0L, 1000L, null)))
+        val sh = shift(at(8), end = at(11))
+        val s = State(shifts = listOf(sh), orders = listOf(
+            Order(1, 1, 1000_00, 0, 0, 0, 800_00, endAt = at(8, 40)),
+            Order(2, 1, 1000_00, 0, 0, 0, 700_00, endAt = at(10, 10)),
+            Order(3, 1, 1000_00, 0, 0, 0, 600_00, endAt = at(10, 50)),
+        ))
+        assertEquals(listOf(800_00L, 0L, 1300_00L), s.hourly(sh, at(12)))   // 8–9, 9–10 (пусто), 10–11
+    }
+
+    @Test fun weekSummary() {
+        val mon = at(-4 * 24)                                                // day0 — пятница, понедельник той же недели — 30.11
+        assertEquals(mon, weekStart(at(13)))
+        assertEquals(mon, weekStart(mon))
+        assertEquals(mon, weekStart(at(2 * 24 + 23)))                        // воскресенье 23:00 — ещё эта неделя
+        assertEquals(mon + 7 * DAY, weekStart(at(3 * 24)))                   // понедельник 00:00 — уже следующая
+        val a = shift(at(8), end = at(20), sid = 1)                          // пятница
+        val b = shift(at(-7 * 24 + 8), end = at(-7 * 24 + 20), sid = 2)      // пятница прошлой недели
+        val s = State(shifts = listOf(a, b), orders = listOf(
+            Order(1, 1, 20_000_00, 0, 0, 0, 15_000_00, endAt = at(19)),
+            Order(2, 2, 10_000_00, 0, 0, 0, 8_000_00, endAt = at(-7 * 24 + 19)),
+        ))
+        val w = s.week(mon)
+        assertEquals(listOf(a), w.shifts)
+        assertEquals(12_500_00L, w.net)                                      // 15 000 − плановое топливо 2 500
+        assertEquals(1, w.goalsHit)
+        assertEquals(listOf(null, null, null, null, 12_500_00L, null, null), w.byDay)
+        assertEquals(5_500_00L, s.week(mon - 7 * DAY).net)
+        assertTrue(s.weekReport(mon).contains("к прошлой"))
+    }
+
     // ---------- Отчёт парка и перенос старых данных ----------
 
     private val head = "ID;Статус;Код заказа;Водитель;Водитель;Автомобиль;Автомобиль;Дата подачи;Дата завершения;Причина отмены;Адрес;Категория;Пробег, км;Стоимость в Яндекс Про;Наличные;Безналичная оплата;Платежи на счёт партнёра;Корпоративная оплата;Чаевые;Компенсация промоакций;Бонусы;Прочие начисления от сервиса;Комиссия сервиса;Прочие платежи;Налоги и сборы;Платежи сервиса в счёт заказа;Комиссия парка"

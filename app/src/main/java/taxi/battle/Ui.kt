@@ -18,11 +18,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
@@ -82,6 +85,15 @@ val SERIF = FontFamily.Serif
 @Composable fun Field(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier, number: Boolean = true) =
     OutlinedTextField(value, onChange, modifier, label = { Text(label) }, singleLine = true,
         keyboardOptions = if (number) KeyboardOptions(keyboardType = KeyboardType.Decimal) else KeyboardOptions.Default)
+
+/** Поле для секрета (токен бота): по умолчанию звёздочки, «Показать» открывает значение. */
+@Composable fun SecretField(label: String, value: String, onChange: (String) -> Unit, modifier: Modifier = Modifier) {
+    var shown by remember { mutableStateOf(false) }
+    OutlinedTextField(value, onChange, modifier, label = { Text(label) }, singleLine = true,
+        visualTransformation = if (shown) VisualTransformation.None else PasswordVisualTransformation(),
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        trailingIcon = { TextButton({ shown = !shown }) { Text(if (shown) "Скрыть" else "Показать", color = GOLD) } })
+}
 
 /** Строка таблицы: первая колонка шире и слева, остальные — справа. */
 @Composable fun TableRow(cells: List<String>, header: Boolean = false, firstWeight: Float = 1.6f) =
@@ -179,3 +191,28 @@ private fun paint(color: Color, size: Float, right: Boolean = false, center: Boo
         if (a > 0) Box(Modifier.weight(a.toFloat()).fillMaxHeight().background(GOLD))
         if (b > 0) Box(Modifier.weight(b.toFloat()).fillMaxHeight().background(LINE))
     }
+
+/**
+ * Тепловая карта: строки × столбцы, значение в копейках (₽ за час). Цвет — от тёмного (минимум) к зелёному (максимум);
+ * null — данных нет, клетка пустая с прочерком, а не «ноль».
+ */
+@Composable fun Heatmap(rows: List<String>, cols: List<String>, values: List<Long?>, modifier: Modifier = Modifier, cell: Dp = 38.dp) {
+    val known = values.filterNotNull()
+    val lo = known.minOrNull() ?: 0L; val hi = known.maxOrNull() ?: 0L
+    Canvas(modifier.fillMaxWidth().height(cell * (rows.size + 1))) {
+        val ts = 13.sp.toPx(); val left = 44.dp.toPx(); val h = cell.toPx(); val w = (size.width - left) / cols.size; val gap = 2.dp.toPx()
+        cols.forEachIndexed { c, name -> drawContext.canvas.nativeCanvas.drawText(name, left + w * c + w / 2, h * 0.65f, paint(DIM, ts, center = true)) }
+        rows.forEachIndexed { r, name ->
+            val y = h * (r + 1)
+            drawContext.canvas.nativeCanvas.drawText(name, 0f, y + h * 0.62f, paint(DIM, ts))
+            for (c in cols.indices) {
+                val v = values[r * cols.size + c]
+                val x = left + w * c
+                val f = if (v == null || hi == lo) 0.5f else (v - lo).toFloat() / (hi - lo)
+                drawRect(if (v == null) FIELD else lerp(PANEL, GOOD, 0.15f + 0.85f * f), Offset(x + gap, y + gap), Size(w - 2 * gap, h - 2 * gap))
+                val label = v?.let { "%,d".format((it + 50) / 100).replace(',', ' ') } ?: "—"
+                drawContext.canvas.nativeCanvas.drawText(label, x + w / 2, y + h * 0.62f, paint(if (v != null && f > 0.6f) BG else if (v == null) DIM else INK, ts, center = true))
+            }
+        }
+    }
+}

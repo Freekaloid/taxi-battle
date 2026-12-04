@@ -107,6 +107,44 @@ fun State.avgNet(filter: (Shift) -> Boolean): Pair<Long, Int>? =
     shifts.filter { it.end != null && it.end - it.start >= COMPARABLE_MS && filter(it) }
         .takeIf { it.isNotEmpty() }?.let { ps -> ps.sumOf { stats(it, it.end!!).net } / ps.size to ps.size }
 
+/** Место смены среди завершённых смен от 6 часов: по чистой прибыли, по доходу в час и всего таких смен. */
+data class Rank(val byNet: Int, val byRate: Int, val of: Int)
+
+fun State.rank(shift: Shift): Rank? {
+    val done = shifts.filter { it.end != null && it.end - it.start >= COMPARABLE_MS }
+    if (done.none { it.id == shift.id } || done.size < 2) return null
+    val st = done.associateWith { stats(it, it.end!!) }
+    return Rank(
+        done.sortedByDescending { st[it]!!.net }.indexOfFirst { it.id == shift.id } + 1,
+        done.sortedByDescending { st[it]!!.perHour ?: 0 }.indexOfFirst { it.id == shift.id } + 1,
+        done.size,
+    )
+}
+
+// ---------- Неделя ----------
+
+/** Понедельник 00:00 МСК той недели, в которую попадает [t]. */
+fun weekStart(t: Long): Long = ((t + MSK_OFFSET) / DAY - mskDow(t)) * DAY - MSK_OFFSET
+
+data class Week(
+    val start: Long, val shifts: List<Shift>, val hours: Double, val orders: Int, val income: Long, val net: Long,
+    val perHour: Long?, val goalsHit: Int,
+    val byDay: List<Long?>,          // чистыми по дням пн…вс; null — смен не было
+)
+
+/** Завершённые смены, начавшиеся в неделе с понедельника [start]. */
+fun State.week(start: Long): Week {
+    val ss = shifts.filter { it.end != null && it.start >= start && it.start < start + 7 * DAY }
+    val st = ss.associateWith { stats(it, it.end!!) }
+    val sec = st.values.sumOf { it.elapsedSec }
+    val income = st.values.sumOf { it.income }
+    return Week(
+        start, ss, sec / 3600.0, st.values.sumOf { it.orders }, income, st.values.sumOf { it.net },
+        if (sec >= 3600) divR(income * 3600, sec) else null, ss.count { st[it]!!.net >= it.goal },
+        (0..6).map { d -> ss.filter { mskDow(it.start) == d }.takeIf { it.isNotEmpty() }?.sumOf { st[it]!!.net } },
+    )
+}
+
 // ---------- Сравнение на одинаковом времени с начала смены ----------
 
 data class Compare(val n: Int, val elapsedSec: Long, val income: Long, val avgIncome: Long, val diff: Long, val pct: Double?, val avgOrders: Double, val avgLoadPct: Double?, val avgPayout: Long?)
@@ -214,6 +252,99 @@ fun tariffStats(orders: List<Order>): List<TariffStat> {
     }.sortedByDescending { it.income }
 }
 
+// ---------- Паузы между заказами ----------
+
+/**
+ * Время без пассажира вокруг каждого заказа внутри смены, секунды. before — от конца прошлого заказа
+ * (или начала смены) до начала этого; after — от конца этого до начала следующего.
+ * Нужны известное время и длительность у обоих заказов; подтверждённые перерывы из паузы вычитаются.
+ */
+data class Gaps(val before: Map<Long, Long>, val after: Map<Long, Long>)
+
+fun State.gaps(): Gaps {
+    val before = HashMap<Long, Long>(); val after = HashMap<Long, Long>()
+    for (sh in shifts) {
+        val os = ordersOf(sh)
+        var prevEnd: Long? = sh.start
+        var prev: Order? = null
+        for (o in os) {
+            val st = o.startAt
+            if (st != null && prevEnd != null && st >= prevEnd) {
+                val gap = (st - prevEnd - breakOverlap(sh, prevEnd, st)) / 1000
+                before[o.id] = gap
+                if (prev != null) after[prev.id] = gap
+            }
+            prevEnd = o.endAt
+            prev = o
+        }
+    }
+    return Gaps(before, after)
+}
+
+private fun breakOverlap(sh: Shift, from: Long, to: Long): Long =
+    sh.breaks.sumOf { b -> max(0L, min(b.to ?: to, to) - max(b.from, from)) }
+
+// ---------- Заказы по длине поездки ----------
+
+/** Границы предложены условно; меняются здесь. */
+val LENGTHS = listOf("До 3 км" to 0..2_999, "3–7 км" to 3_000..6_999, "7–15 км" to 7_000..14_999, "15–30 км" to 15_000..29_999, "От 30 км" to 30_000..Int.MAX_VALUE)
+
+data class LengthStat(
+    val name: String, val orders: Int, val avgCheck: Long, val avgIncome: Long,
+    val perKm: Long?, val perRideHour: Long?,
+    val avgAfterSec: Long?, val afterN: Int,
+    val perHourWithWait: Long?,   // доход за час поездки вместе с ожиданием следующего заказа
+)
+
+fun State.lengthStats(os: List<Order>, g: Gaps = gaps()): List<LengthStat> = LENGTHS.mapNotNull { (name, range) ->
+    val xs = os.filter { it.meters != null && it.meters in range }
+    if (xs.isEmpty()) return@mapNotNull null
+    val m = xs.sumOf { it.meters!!.toLong() }
+    val withDur = xs.filter { it.durationSec != null && it.durationSec > 0 }
+    val ride = withDur.sumOf { it.durationSec!!.toLong() }
+    val withAfter = withDur.filter { g.after[it.id] != null }
+    val waitTotal = withAfter.sumOf { it.durationSec!!.toLong() + g.after[it.id]!! }
+    LengthStat(
+        name = name, orders = xs.size, avgCheck = xs.sumOf { it.fare } / xs.size, avgIncome = xs.sumOf { it.income } / xs.size,
+        perKm = if (m > 0) divR(xs.sumOf { it.income } * 1000, m) else null,
+        perRideHour = if (ride > 0) divR(withDur.sumOf { it.income } * 3600, ride) else null,
+        avgAfterSec = if (withAfter.isNotEmpty()) withAfter.sumOf { g.after[it.id]!! } / withAfter.size else null, afterN = withAfter.size,
+        perHourWithWait = if (waitTotal > 0) divR(withAfter.sumOf { it.income } * 3600, waitTotal) else null,
+    )
+}
+
+// ---------- Разбор одного заказа ----------
+
+data class OrderView(
+    val perKm: Long?, val perRideHour: Long?, val gapBefore: Long?, val perHourWithGap: Long?,
+    val deductedPct: Double?, val comment: String?,
+)
+
+/** Показатели заказа и короткий вывод в сравнении со средним по истории (только при 10+ заказах для сравнения). */
+fun State.orderView(o: Order, g: Gaps, base: List<Order>): OrderView {
+    val perKm = o.meters?.takeIf { it > 0 }?.let { divR(o.income * 1000, it.toLong()) }
+    val perRide = o.durationSec?.takeIf { it > 0 }?.let { divR(o.income * 3600, it.toLong()) }
+    val gap = g.before[o.id]
+    val withGap = if (o.durationSec != null && gap != null && o.durationSec + gap > 0) divR(o.income * 3600, o.durationSec + gap) else null
+    val ref = base.filter { it.id != o.id }
+    val refM = ref.filter { it.meters != null }.let { xs -> xs.size to xs.sumOf { it.meters!!.toLong() } }
+    val refKm = if (refM.first >= 10 && refM.second > 0) divR(ref.filter { it.meters != null }.sumOf { it.income } * 1000, refM.second) else null
+    val refGaps = ref.mapNotNull { g.before[it.id] }
+    val refGap = if (refGaps.size >= 10) refGaps.sorted()[refGaps.size / 2] else null   // медиана: одна долгая стоянка не искажает
+    val parts = mutableListOf<String>()
+    if (perKm != null && refKm != null && refKm > 0) {
+        val d = (perKm - refKm) * 100.0 / refKm
+        parts += when {
+            d >= 10 -> "Километр выгоднее обычного на ${pct1(d)} (${rubK(perKm)} против ${rubK(refKm)})."
+            d <= -10 -> "Километр дешевле обычного на ${pct1(-d)} (${rubK(perKm)} против ${rubK(refKm)})."
+            else -> "Стоимость километра обычная."
+        }
+    }
+    if (gap != null && refGap != null && gap >= 600 && gap >= refGap * 2 && perRide != null && withGap != null)
+        parts += "Ожидание перед заказом ${hm(gap)} (обычно ${hm(refGap)}) снизило доход с ${rub(perRide)}/ч в поездке до ${rub(withGap)}/ч."
+    return OrderView(perKm, perRide, gap, withGap, pctOf(o.fare - o.payout, o.fare), parts.joinToString(" ").ifEmpty { null })
+}
+
 // ---------- Комиссии и сравнение режимов ----------
 
 /** Режим заказа виден по комиссии парка: около 4,5% при купленной смене против 1% при обычной. */
@@ -257,31 +388,69 @@ data class Bucket(val idx: Int, val workedSec: Long, val rideSec: Long, val inco
     val loadPct get() = if (workedSec > 0) rideSec * 100.0 / workedSec else null
 }
 
-private inline fun slices(from: Long, to: Long, f: (bucket: Int, sec: Long) -> Unit) {
+/** Режет отрезок времени по границам трёхчасовых интервалов; [f] получает начало куска и его длину в секундах. */
+private inline fun slices(from: Long, to: Long, f: (at: Long, sec: Long) -> Unit) {
     var t = from
     while (t < to) {
         val next = min(to, ((t + MSK_OFFSET) / (3 * HOUR) + 1) * 3 * HOUR - MSK_OFFSET)
-        f(bucketOf(t), (next - t) / 1000)
+        f(t, (next - t) / 1000)
         t = next
     }
 }
 
-/** Только интервалы, где водитель работал. [type]: null — все дни, иначе dayType начала смены. */
-fun State.buckets(type: Int?, now: Long): List<Bucket> {
-    val worked = LongArray(8); val ride = LongArray(8); val income = LongArray(8); val count = IntArray(8)
+/** Смена, у части заказов которой время неизвестно (загружены задним числом): её часы нельзя честно разложить по интервалам. */
+fun State.hasUntimed(s: Shift) = orders.any { it.shiftId == s.id && it.endAt == null }
+
+/** Сколько смен и заказов не попадает в разбивку по времени суток. */
+fun State.untimed(type: Int?): Pair<Int, Int> {
+    val ss = shifts.filter { (type == null || dayType(it.start) == type) && hasUntimed(it) }
+    return ss.size to ss.sumOf { s -> orders.count { it.shiftId == s.id && it.endAt == null } }
+}
+
+/**
+ * Только интервалы, где водитель работал. [type]: null — все дни, иначе dayType начала смены.
+ * Смены с заказами без времени пропускаются целиком: иначе их часы попали бы в интервалы без денег
+ * и интервал выглядел бы убыточным, хотя заказы там были.
+ */
+fun State.buckets(type: Int?, now: Long): List<Bucket> = cells(type, now, 8) { bucketOf(it) }
+
+/** Тепловая карта недели: 7 дней × 8 интервалов, индекс = день недели × 8 + интервал. День — календарный, по Москве. */
+fun State.heat(now: Long): List<Bucket> = cells(null, now, 56) { mskDow(it) * 8 + bucketOf(it) }
+
+private fun State.cells(type: Int?, now: Long, size: Int, key: (Long) -> Int): List<Bucket> {
+    val worked = LongArray(size); val ride = LongArray(size); val income = LongArray(size); val count = IntArray(size)
     for (s in shifts) {
         if (type != null && dayType(s.start) != type) continue
+        if (hasUntimed(s)) continue
         val end = s.end ?: now
-        slices(s.start, end) { b, sec -> worked[b] += sec }
-        for (br in s.breaks) slices(br.from, min(br.to ?: end, end)) { b, sec -> worked[b] -= sec }
+        slices(s.start, end) { t, sec -> worked[key(t)] += sec }
+        for (br in s.breaks) slices(br.from, min(br.to ?: end, end)) { t, sec -> worked[key(t)] -= sec }
         for (o in ordersOf(s)) {
             val e = o.endAt ?: continue
-            income[bucketOf(e)] += o.income
-            count[bucketOf(e)]++
-            o.startAt?.let { st -> slices(st, e) { b, sec -> ride[b] += sec } }
+            income[key(e)] += o.income     // деньги — в интервал, где заказ завершился
+            count[key(e)]++
+            o.startAt?.let { st -> slices(st, e) { t, sec -> ride[key(t)] += sec } }
         }
     }
-    return (0..7).map { Bucket(it, max(0L, worked[it]), ride[it], income[it], count[it]) }
+    return (0 until size).map { Bucket(it, max(0L, worked[it]), ride[it], income[it], count[it]) }
+}
+
+// ---------- Калькулятор покупки смены ----------
+
+data class BuyCalc(val normalCost: Long, val boughtCost: Long, val breakEven: Long?) {
+    /** > 0 — покупка выгоднее на столько. */
+    val gain get() = normalCost - boughtCost
+}
+
+/**
+ * Сравнение при одной и той же выручке: обычный режим — gross × normalPct; покупка — gross × boughtPct + стоимость.
+ * Налог и топливо одинаковы в обоих режимах и в сравнение не входят. breakEven — выручка, с которой покупка окупается.
+ */
+fun buyCalc(gross: Long, normalPct: Double, boughtPct: Double, buyCost: Long): BuyCalc {
+    val normal = Math.round(gross * normalPct / 100)
+    val bought = Math.round(gross * boughtPct / 100) + buyCost
+    val diff = normalPct - boughtPct
+    return BuyCalc(normal, bought, if (diff > 0) Math.round(buyCost * 100 / diff) else null)
 }
 
 // ---------- Аналитический комментарий ----------

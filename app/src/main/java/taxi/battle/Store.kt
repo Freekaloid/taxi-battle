@@ -164,8 +164,37 @@ object Store {
         )
     }
 
-    /** Полная история одним файлом — для анализа вне приложения. Токен Telegram сюда не попадает. */
+    /** Полная история одним файлом — резервная копия и анализ вне приложения. Токен Telegram сюда не попадает. */
     fun fullJson(s: State = state.value): String = JSONObject()
+        .put("app", "rabstvo-yandexa").put("format", 1)
         .put("exported_at_msk", dateIso(System.currentTimeMillis())).put("money_unit", "kopecks").put("settings", json(s.settings))
-        .put("shifts", JSONArray(s.shifts.map(::json))).put("orders", JSONArray(s.orders.map(::json))).put("entries", JSONArray(s.entries.map(::json))).toString(1)
+        .put("shifts", JSONArray(s.shifts.map(::json))).put("orders", JSONArray(s.orders.map(::json))).put("entries", JSONArray(s.entries.map(::json)))
+        .put("loose", JSONArray(s.loose.map(::json))).toString(1)
+
+    // ---------- Восстановление из резервной копии ----------
+
+    /** Разбирает файл истории (fullJson, в том числе старых версий без «loose»). Бросает исключение, если файл не тот. */
+    fun parseBackup(text: String): State {
+        val j = JSONObject(text.removePrefix("\uFEFF").trim())
+        require(j.has("shifts") && j.has("orders")) { "это не файл истории приложения" }
+        fun <T> arr(k: String, f: (JSONObject) -> T) = j.optJSONArray(k)?.let { a -> List(a.length()) { f(a.getJSONObject(it)) } } ?: emptyList()
+        return State(
+            j.optJSONObject("settings")?.let { settings(it) } ?: Settings(),
+            arr("shifts") { shift(it) }.sortedBy { it.start }, arr("orders") { order(it) }, arr("entries") { entry(it) }, arr("loose") { loose(it) },
+        )
+    }
+
+    /**
+     * Заменяет все данные приложения содержимым копии. Текущие данные перед этим сохраняются во внутренний файл,
+     * чтобы ошибочное восстановление можно было откатить. Возвращает этот файл.
+     */
+    @Synchronized fun restore(ctx: Context, backup: State): File {
+        val safety = File(ctx.applicationContext.filesDir, "before-restore-${System.currentTimeMillis()}.json").apply { writeText(fullJson()) }
+        mutate { backup }
+        seq.set(maxOf(seq.get(), backup.run { (shifts.map { it.id } + orders.map { it.id } + entries.map { it.id } + loose.map { it.id }).maxOrNull() ?: 0 }))
+        return safety
+    }
+
+    /** Последняя автоматическая копия «до восстановления», если есть. */
+    fun lastSafety(ctx: Context): File? = ctx.applicationContext.filesDir.listFiles { f -> f.name.startsWith("before-restore-") }?.maxByOrNull { it.name }
 }

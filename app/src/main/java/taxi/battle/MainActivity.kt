@@ -83,7 +83,7 @@ private fun App() {
             Image(painterResource(R.drawable.crest), "Герб", Modifier.align(Alignment.Center).height(60.dp))
             Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.portrait), null, Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
-                Text("  Такси Батл", fontFamily = SERIF, fontWeight = FontWeight.Bold, fontSize = 26.sp)
+                Text("  Рабство Яндекса", fontFamily = SERIF, fontWeight = FontWeight.Bold, fontSize = 26.sp)
             }
             Text(
                 if (shift == null) "Перед сменой"
@@ -148,15 +148,25 @@ private fun StartPane(s: State, now: Long, open: (Dlg) -> Unit) {
     val draft = Shift(0, null, st.cars.first(), now, null, now, false, 0, 0, goal)
     val norm = s.histNorm(draft)
     val best = s.buckets(null, now).filter { it.perHour != null }.maxByOrNull { it.perHour!! }
+    val done = s.shifts.filter { it.end != null }
+    val last = done.maxByOrNull { it.end!! }
+    val full = done.filter { it.end!! - it.start >= COMPARABLE_MS }
+    val top = full.maxByOrNull { s.stats(it, it.end!!).net }
+    val sameDay = s.avgNet { mskDow(it.start) == mskDow(now) }
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
         Column(Modifier.weight(1.04f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            // Только что закрытая смена: итог прямо на главном экране, а не только в Telegram.
+            if (last != null && now - last.end!! < 12 * HOUR) ShiftSummary(s, last, open)
             Eyebrow("План на " + listOf("понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье")[mskDow(now)])
             Text(rub(goal), fontFamily = SERIF, fontSize = 76.sp, lineHeight = 80.sp)
             Note("Цель чистыми за ${st.shiftHours} часов" + if (isWeekend(now)) " · выходной" else "")
             Panel {
                 Text(norm?.let { "Историческая норма: ${rub(it.first)} чистыми" } ?: "Исторической нормы пока нет", fontWeight = FontWeight.Bold)
                 Note(norm?.let { "Среднее по ${it.second} сопоставимым сменам от 6 часов" } ?: "Нужны завершённые смены от 6 часов — загрузите отчёт парка в настройках.")
+                sameDay?.let { Note("По ${listOf("понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам", "воскресеньям")[mskDow(now)]} в среднем ${rub(it.first)} (${it.second} ${if (it.second == 1) "смена" else "смен"})") }
                 best?.let { Note("Лучшие часы по вашей статистике: ${BUCKETS[it.idx]} · ${rub(it.perHour!!)}/ч") }
+                last?.let { l -> Note("Последняя смена: ${date(l.start)} · ${rub(s.stats(l, l.end!!).net)} чистыми") }
+                top?.let { t -> Note("Лучший результат: ${date(t.start)} · ${rub(s.stats(t, t.end!!).net)} чистыми") }
             }
             Heading("Начать смену")
             Note("Выберите способ оплаты смены.")
@@ -166,6 +176,35 @@ private fun StartPane(s: State, now: Long, open: (Dlg) -> Unit) {
             }
         }
         Column(Modifier.weight(1f)) { ShiftList(s, 8, open) }
+    }
+}
+
+/** Итог завершённой смены: деньги, темп, цель и норма, место среди прошлых смен. */
+@Composable
+private fun ShiftSummary(s: State, sh: Shift, open: (Dlg) -> Unit) {
+    val st = s.stats(sh, sh.end!!)
+    val r = s.rank(sh)
+    val hit = st.net >= sh.goal
+    Panel(if (hit) GOOD else WARN) {
+        Eyebrow("Итог смены" + (sh.number?.let { " №$it" } ?: "") + " · ${clock(sh.start)}–${clock(sh.end!!)}")
+        Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+            Column {
+                Text(rub(st.net), fontFamily = SERIF, fontSize = 48.sp, lineHeight = 52.sp)
+                Note("чистыми" + if (st.preliminary) " · топливо плановое" else "")
+            }
+            Metric("После удержаний", rub(st.income))
+            Metric("В час", st.perHour?.let { rub(it) } ?: "—")
+            Metric("Заказов", "${st.orders}")
+        }
+        Text(
+            (if (hit) "Цель закрыта: " else "Цель не закрыта: ") + "${pct1(st.net * 100.0 / sh.goal)} от ${rub(sh.goal)}" +
+                (sh.histNorm?.let { " · норма ${rub(it)} — ${if (st.net >= it) "выше" else "ниже"} на ${rub(kotlin.math.abs(st.net - it))}" } ?: ""),
+            fontWeight = FontWeight.Bold, color = if (hit) GOOD else WARN,
+        )
+        Note("${hm(st.elapsedSec)} на линии · ${km(st.meters)} с пассажирами" + (st.odoKm?.let { " · $it км по одометру" } ?: "") +
+            (st.loadPct?.let { " · загрузка ${pct1(it)}" } ?: "") + " · удержано ${st.totalPct?.let { pct1(it) } ?: "—"}")
+        r?.let { Note("Место среди ${it.of} смен от 6 часов: ${it.byNet}-е по чистой прибыли, ${it.byRate}-е по доходу в час.") }
+        Row { Secondary("Подробный отчёт") { open(Dlg.Report(s.finalReport(sh).replace(Regex("<[^>]+>"), ""))) } }
     }
 }
 
@@ -244,11 +283,14 @@ private fun ShiftPane(s: State, shift: Shift, now: Long, open: (Dlg) -> Unit) {
 }
 
 @Composable
-private fun OrderRow(s: State, shift: Shift, os: List<Order>, idx: Int, open: (Dlg) -> Unit) {
+private fun OrderRow(
+    s: State, shift: Shift, os: List<Order>, idx: Int, open: (Dlg) -> Unit,
+    expanded: Boolean = false, onToggle: (() -> Unit)? = null, details: @Composable () -> Unit = {},
+) {
     val o = os[idx]
     val prevEnd = if (idx == 0) shift.start else os[idx - 1].endAt
     val outside = if (o.startAt != null && prevEnd != null) maxOf(0L, o.startAt!! - prevEnd) / 1000 else null
-    Column(Modifier.clickable { open(Dlg.OrderForm(o, shift.id)) }) {
+    Column(Modifier.clickable { if (onToggle != null) onToggle() else open(Dlg.OrderForm(o, shift.id)) }) {
         Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(o.endAt?.let { clock(it) } ?: "№${idx + 1}", Modifier.width(64.dp), fontSize = 16.sp)
             Column(Modifier.weight(1f)) {
@@ -267,17 +309,53 @@ private fun OrderRow(s: State, shift: Shift, os: List<Order>, idx: Int, open: (D
                 Note("из ${rub(o.fare)}" + (pctOf(o.fare - o.payout, o.fare)?.let { " · −${pct1(it)}" } ?: ""))
             }
         }
+        if (expanded) details()
         Rule()
+    }
+}
+
+private const val UNKNOWN_TARIFF = "Не распознан"
+private fun needsReview(o: Order) = !o.checked || !o.hasDetails || o.tariff == null
+
+/** Подробности заказа: куда ушли деньги, доходность, ожидание и короткий вывод. */
+@Composable
+private fun OrderCard(s: State, o: Order, g: Gaps, shift: Shift, open: (Dlg) -> Unit) {
+    val v = s.orderView(o, g, s.orders)
+    fun share(part: Long) = pctOf(part, o.fare)?.let { " (${pct1(it)})" } ?: ""
+    Panel(if (needsReview(o)) WARN else GOLD, Modifier.padding(bottom = 12.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            Metric("Оплата пассажира", rubK(o.fare), Modifier.weight(1f), size = 19.sp)
+            Metric("Яндекс" + share(o.service), "−" + rubK(o.service), Modifier.weight(1f), size = 19.sp)
+            Metric("Парк" + share(o.park), "−" + rubK(o.park), Modifier.weight(1f), size = 19.sp)
+            Metric("Другие" + share(o.other), "−" + rubK(o.other), Modifier.weight(1f), size = 19.sp)
+            Metric("Получено" + (if (o.tips > 0) " с чаевыми" else ""), rubK(o.income), Modifier.weight(1f), GOOD, size = 19.sp)
+        }
+        Row(Modifier.fillMaxWidth()) {
+            Metric("₽ за км", v.perKm?.let { rubK(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
+            Metric("₽ за час поездки", v.perRideHour?.let { rub(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
+            Metric("Ожидание до заказа", v.gapBefore?.let { hm(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
+            Metric("₽ за час с ожиданием", v.perHourWithGap?.let { rub(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
+            Metric("Удержано всего", v.deductedPct?.let { pct1(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
+        }
+        Note(listOfNotNull(
+            o.number?.let { "№$it" }, o.tariff ?: "тариф не распознан", o.payment ?: "оплата не указана",
+            when (o.source) { "report" -> "из отчёта парка"; "manual" -> "введён вручную"; else -> "по скриншотам" },
+            when (o.timeSource) { TimeSource.REPORT -> "время из отчёта парка"; TimeSource.SCREENSHOT -> "время по скриншоту"; TimeSource.MANUAL -> "время введено вручную"; TimeSource.UNKNOWN -> "время неизвестно" },
+            if (o.edited) "исправлен вручную" else null,
+        ).joinToString(" · "))
+        v.comment?.let { Text(it, fontSize = 16.sp) }
+        if (!o.checked) Text("Оплата минус удержания не равна «Итого» — проверьте суммы.", color = WARN)
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Secondary("Исправить") { open(Dlg.OrderForm(o, shift.id)) } }
     }
 }
 
 // ---------- Остальные вкладки ----------
 
 @Composable
-private fun ShiftList(s: State, limit: Int, open: (Dlg) -> Unit) {
-    val done = s.shifts.filter { it.end != null }.sortedByDescending { it.start }
+private fun ShiftList(s: State, limit: Int, open: (Dlg) -> Unit, filter: (Shift) -> Boolean = { true }) {
+    val done = s.shifts.filter { it.end != null && filter(it) }.sortedByDescending { it.start }
     Heading("Прошлые смены")
-    Note(s.avgNet { true }?.let { "Среднее за ${it.second} смен от 6 часов · ${rub(it.first)} чистыми" } ?: "Завершённых смен пока нет")
+    Note(s.avgNet(filter)?.let { "Среднее за ${it.second} смен от 6 часов · ${rub(it.first)} чистыми" } ?: "Завершённых смен пока нет")
     LazyColumn {
         items(minOf(limit, done.size)) { i ->
             val sh = done[i]; val st = s.stats(sh, sh.end!!)
@@ -295,37 +373,113 @@ private fun ShiftList(s: State, limit: Int, open: (Dlg) -> Unit) {
     }
 }
 
+private val PERIODS = listOf("7 дней", "30 дней", "Этот месяц", "Всё время")
+
+private fun inPeriod(p: Int, t: Long, now: Long) = when (p) {
+    0 -> t >= now - 7 * DAY
+    1 -> t >= now - 30 * DAY
+    2 -> mskYearMonth(t) == mskYearMonth(now)
+    else -> true
+}
+
 @Composable
 private fun HistoryTab(s: State, open: (Dlg) -> Unit) {
-    val done = s.shifts.filter { it.end != null && it.end - it.start >= COMPARABLE_MS }.sortedBy { it.start }.takeLast(14)
+    var period by rememberSaveable { mutableIntStateOf(3) }
+    var car by rememberSaveable { mutableStateOf<String?>(null) }
+    val now = System.currentTimeMillis()
+    val cars = s.shifts.filter { it.end != null }.map { it.car }.distinct()
+    val pick: (Shift) -> Boolean = { inPeriod(period, it.start, now) && (car == null || it.car == car) }
+    val all = s.shifts.filter { it.end != null && it.end - it.start >= COMPARABLE_MS && pick(it) }.sortedBy { it.start }
+    val done = all.takeLast(20)
+    val st = done.map { s.stats(it, it.end!!) }
+    fun label(t: Long) = date(t).substringBefore(',').substringBefore(' ') + "." + mskMonth(t)
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                PERIODS.forEachIndexed { i, n -> Chip(n, period == i) { period = i } }
+            }
+            if (cars.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Все машины", car == null) { car = null }
+                cars.forEach { c -> Chip(c, car == c) { car = c } }
+            }
             Heading("Чистая прибыль по сменам")
-            if (done.isEmpty()) Note("Нужны завершённые смены от 6 часов.")
-            else Bars(done.map { date(it.start).substringBefore(',').substringBefore(' ') + "." + (mskMonth(it.start)) }, done.map { s.stats(it, it.end!!).net / 100f }, color = { i, v -> if (v * 100 >= done[i].goal) GOOD else GOLD })
-            Note("Зелёные — цель смены закрыта. Расходы прошлых смен из отчёта парка расчётные: плановое топливо и стоимость купленной смены.")
+            if (done.isEmpty()) Note("За выбранный период нет завершённых смен от 6 часов.")
+            else {
+                Bars(done.map { label(it.start) }, st.map { it.net / 100f }, color = { i, v -> if (v * 100 >= done[i].goal) GOOD else GOLD })
+                Note("Зелёные — цель смены закрыта." + (if (all.size > done.size) " Показаны последние ${done.size} из ${all.size}." else "") +
+                    " Расходы прошлых смен из отчёта парка расчётные: плановое топливо и стоимость купленной смены.")
+                Heading("Доход после удержаний в час")
+                val rates = st.map { it.perHour }
+                val avgRate = rates.filterNotNull().takeIf { it.isNotEmpty() }?.average()
+                Bars(done.map { label(it.start) }, rates.map { it?.let { v -> v / 100f } }, color = { _, v -> if (avgRate != null && v * 100 >= avgRate) GOOD else GOLD })
+                Note("Час работы сравнивает смены разной длины честнее, чем итог: 7 000 ₽ за 7 часов лучше, чем 9 000 ₽ за 12." +
+                    (avgRate?.let { " Зелёные — выше среднего за период (${rub(it.toLong())}/ч)." } ?: ""))
+            }
             Heading("Средняя чистая прибыль")
-            TableRow(listOf("Смены от 6 часов", "Чистыми", "Смен"), header = true)
+            TableRow(listOf("Смены от 6 часов", "Чистыми", "В час", "Смен"), header = true)
             for ((name, f) in listOf<Pair<String, (Shift) -> Boolean>>(
                 "Все" to { true }, "Дневные" to { !it.isNight(s.settings) }, "Ночные (с ${s.settings.nightStartHour}:00)" to { it.isNight(s.settings) },
                 "С комиссией" to { !it.bought }, "Купленные" to { it.bought }, "Будни" to { !isWeekend(it.start) }, "Выходные" to { isWeekend(it.start) },
-            )) s.avgNet(f)?.let { TableRow(listOf(name, rub(it.first), "${it.second}")); Rule() }
+            )) {
+                val ss = all.filter(f).map { s.stats(it, it.end!!) }
+                if (ss.isEmpty()) continue
+                val rate = ss.mapNotNull { it.perHour }.takeIf { it.isNotEmpty() }?.average()?.toLong()
+                TableRow(listOf(name, rub(ss.sumOf { it.net } / ss.size), rate?.let { rub(it) } ?: "—", "${ss.size}")); Rule()
+            }
+            if (all.size in 1..4) Note("Средние по ${all.size} ${if (all.size == 1) "смене" else "сменам"} — пока ориентир, а не норма: разброс между сменами большой.")
         }
-        Column(Modifier.weight(1f)) { ShiftList(s, 200, open) }
+        Column(Modifier.weight(1f)) { ShiftList(s, 200, open, pick) }
     }
 }
+
+private fun mskYearMonth(t: Long) = java.text.SimpleDateFormat("yyyy-MM", java.util.Locale.ROOT).apply { timeZone = MSK }.format(java.util.Date(t))
 
 private fun mskMonth(t: Long) = java.text.SimpleDateFormat("MM", java.util.Locale.ROOT).apply { timeZone = MSK }.format(java.util.Date(t))
 
 @Composable
 private fun OrdersTab(s: State, open: (Dlg) -> Unit) {
-    val shifts = s.shifts.sortedByDescending { it.start }.take(5)
-    if (shifts.isEmpty()) { Note("Заказов пока нет."); return }
-    LazyColumn {
-        for (sh in shifts) {
-            val os = s.ordersOf(sh)
-            item { Heading((sh.number?.let { "Смена №$it · " } ?: "") + date(sh.start) + " · ${os.size} заказов", Modifier.padding(top = 14.dp)) }
-            items(os.size) { i -> OrderRow(s, sh, os, os.size - 1 - i, open) }
+    var query by rememberSaveable { mutableStateOf("") }
+    var tariff by rememberSaveable { mutableStateOf<String?>(null) }
+    var payment by rememberSaveable { mutableStateOf<String?>(null) }
+    var problems by rememberSaveable { mutableStateOf(false) }
+    var openId by rememberSaveable { mutableStateOf<Long?>(null) }
+    if (s.orders.isEmpty()) { Note("Заказов пока нет."); return }
+    val g = remember(s.orders, s.shifts) { s.gaps() }
+    val tariffs = s.orders.map { it.tariff ?: UNKNOWN_TARIFF }.distinct().sorted()
+    val payments = s.orders.mapNotNull { it.payment }.distinct().sorted()
+    val review = s.orders.count { needsReview(it) }
+    val q = query.trim()
+    val filtering = q.isNotEmpty() || tariff != null || payment != null || problems
+    fun match(o: Order) = (q.isEmpty() || o.number?.contains(q) == true) &&
+        (tariff == null || (o.tariff ?: UNKNOWN_TARIFF) == tariff) && (payment == null || o.payment == payment) && (!problems || needsReview(o))
+    // Без фильтров — последние пять смен; с фильтром или поиском — вся история.
+    val groups = s.shifts.sortedByDescending { it.start }.let { if (filtering) it else it.take(5) }.mapNotNull { sh ->
+        val os = s.ordersOf(sh)
+        os.indices.filter { match(os[it]) }.reversed().takeIf { it.isNotEmpty() }?.let { Triple(sh, os, it) }
+    }
+    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Field("Поиск по номеру заказа", query, { query = it }, Modifier.width(260.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Chip("Все тарифы", tariff == null) { tariff = null }
+                tariffs.forEach { t -> Chip(t, tariff == t) { tariff = if (tariff == t) null else t } }
+            }
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("Любая оплата", payment == null) { payment = null }
+            payments.forEach { p -> Chip(p, payment == p) { payment = if (payment == p) null else p } }
+            Chip("Требуют проверки · $review", problems) { problems = !problems }
+        }
+        Note("Нажмите на заказ, чтобы раскрыть подробности. " + if (filtering) "Найдено: ${groups.sumOf { it.third.size }}." else "Показаны последние 5 смен; поиск и фильтры ищут по всей истории.")
+        LazyColumn(Modifier.weight(1f)) {
+            if (groups.isEmpty()) item { Note("Ничего не найдено.") }
+            for ((sh, os, idx) in groups) {
+                item { Heading((sh.number?.let { "Смена №$it · " } ?: "") + date(sh.start) + " · ${if (filtering) "${idx.size} из " else ""}${os.size} заказов", Modifier.padding(top = 14.dp)) }
+                items(idx.size) { k ->
+                    val i = idx[k]; val id = os[i].id
+                    OrderRow(s, sh, os, i, open, expanded = openId == id, onToggle = { openId = if (openId == id) null else id }) { OrderCard(s, os[i], g, sh, open) }
+                }
+            }
         }
     }
 }
@@ -346,6 +500,22 @@ private fun TariffsTab(s: State) {
         if (rows.size >= 2) Bars(rows.map { it.name }, rows.map { it.perRideHour?.let { v -> v / 100f } }, height = 180.dp)
         Note("Столбцы — доход за час поездки. Средний чек сам по себе не показывает выгодность тарифа: сравнивайте ₽ за километр и ₽ за час поездки. " +
             "Если включены оба тарифа сразу, ожидание перед заказом нельзя отнести к конкретному тарифу, поэтому оно здесь не учитывается.")
+
+        Heading("Заказы по длине поездки", Modifier.padding(top = 16.dp))
+        val lens = s.lengthStats(if (all || cur == null) s.orders else s.ordersOf(cur))
+        if (lens.isEmpty()) Note("Нет заказов с известным пробегом.")
+        else {
+            TableRow(listOf("Дистанция", "Заказов", "Средний чек", "Получено в среднем", "₽ / км", "₽ / час поездки", "Ожидание после", "₽ / час с ожиданием"), header = true)
+            for (r in lens) {
+                TableRow(listOf(r.name, "${r.orders}", rub(r.avgCheck), rub(r.avgIncome), r.perKm?.let { rubK(it) } ?: "—", r.perRideHour?.let { rub(it) } ?: "—",
+                    r.avgAfterSec?.let { hm(it) } ?: "—", r.perHourWithWait?.let { rub(it) + if (r.afterN < 5) "*" else "" } ?: "—"))
+                Rule()
+            }
+            if (lens.size >= 2) Bars(lens.map { it.name }, lens.map { it.perHourWithWait?.let { v -> v / 100f } }, height = 180.dp)
+            Note("Столбцы — доход за час поездки вместе с ожиданием следующего заказа. Длинная поездка часто увозит туда, где следующий заказ ждать дольше: " +
+                "этот показатель отвечает, действительно ли она выгоднее или только кажется. «Ожидание после» — от конца заказа до начала следующего, без перерывов; " +
+                "последний заказ смены и заказы без времени сюда не входят. * — меньше 5 наблюдений, вывод ненадёжен. Границы дистанций условные.")
+        }
     }
 }
 
@@ -387,8 +557,47 @@ private fun CommissionTab(s: State, now: Long) {
             }
             Note("Покупка смены не освобождает от всех удержаний: услуги сервиса продолжают списываться, комиссия парка выше. " +
                 "Заказы после окончания оплаченного периода в сравнение не входят.")
+            BuyCalculator(s)
         }
     }
+}
+
+/** Калькулятор: при какой выручке покупка смены выгоднее обычной комиссии. Ставки по умолчанию — фактические из истории. */
+@Composable
+private fun BuyCalculator(s: State) {
+    val normal = s.modeRates(false); val bought = s.modeRates(true)
+    fun fmt(x: Double) = String.format(java.util.Locale.ROOT, "%.1f", x).replace('.', ',')
+    var gross by rememberSaveable { mutableFloatStateOf(15_000f) }
+    var np by rememberSaveable { mutableStateOf(normal?.let { fmt(it.servicePct + it.parkPct) } ?: "") }
+    var bp by rememberSaveable { mutableStateOf(bought?.let { fmt(it.servicePct + it.parkPct) } ?: "") }
+    var cost by rememberSaveable { mutableStateOf(rubField(s.settings.buyCost)) }
+    val n = np.replace(',', '.').toDoubleOrNull(); val b = bp.replace(',', '.').toDoubleOrNull(); val c = kopOf(cost)
+    Heading("Калькулятор покупки смены", Modifier.padding(top = 14.dp))
+    Text("Выручка за смену: ${rub((gross.toLong() / 100) * 100_00)}", fontSize = 17.sp)
+    Slider(gross, { gross = it }, valueRange = 5_000f..35_000f,
+        colors = SliderDefaults.colors(thumbColor = GOLD, activeTrackColor = GOLD, inactiveTrackColor = LINE))
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Field("Обычно Яндекс + парк, %", np, { np = it }, Modifier.weight(1f))
+        Field("При покупке Яндекс + парк, %", bp, { bp = it }, Modifier.weight(1f))
+        Field("Стоимость смены, ₽", cost, { cost = it }, Modifier.weight(1f))
+    }
+    Note(listOfNotNull(
+        normal?.let { "обычная комиссия — по ${it.n} заказам" } ?: "по обычной комиссии мало заказов, впишите ставку сами",
+        bought?.let { "купленная смена — по ${it.n} заказам" } ?: "по купленным сменам мало заказов, впишите ставку сами",
+    ).joinToString("; ").replaceFirstChar { it.uppercase() } + ".")
+    if (n == null || b == null || c == null) { Note("Заполните обе ставки и стоимость смены."); return }
+    val r = buyCalc((gross.toLong() / 100) * 100_00, n, b, c)
+    Panel(if (r.gain >= 0) GOOD else WARN) {
+        Row(Modifier.fillMaxWidth()) {
+            Metric("С комиссией отдадите", rub(r.normalCost), Modifier.weight(1f))
+            Metric("С покупкой отдадите", rub(r.boughtCost), Modifier.weight(1f))
+            Metric("Окупается с выручки", r.breakEven?.let { rub(it) } ?: "никогда", Modifier.weight(1f))
+        }
+        Text(if (r.gain >= 0) "Покупка выгоднее на ${rub(r.gain)}" else "Обычная комиссия выгоднее на ${rub(-r.gain)}",
+            color = if (r.gain >= 0) GOOD else WARN, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+    }
+    Note("Сравнение при одинаковой выручке. Налог и топливо в обоих режимах одинаковы, поэтому не учитываются. " +
+        "Ставки берутся из ваших заказов: режим заказа определяется по комиссии парка.")
 }
 
 @Composable
@@ -398,15 +607,34 @@ private fun HoursTab(s: State, now: Long) {
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { listOf("Все дни" to -1, "Будни" to 0, "Пятница" to 1, "Выходные" to 2).forEach { (n, v) -> Chip(n, type == v) { type = v } } }
         Heading("Доход после удержаний за час работы")
+        val (skipShifts, skipOrders) = s.untimed(type.takeIf { it >= 0 })
+        if (skipShifts > 0) Panel(WARN) {
+            Text("Не учтено смен: $skipShifts (заказов без времени: $skipOrders)", fontWeight = FontWeight.Bold)
+            Note("В этих сменах часть заказов загружена задним числом, их реальное время неизвестно. Такая смена пропускается целиком, " +
+                "чтобы её часы не попали в интервалы без денег. Загрузите отчёт парка в настройках — он проставит время, и смены вернутся в расчёт.")
+        }
+        if (b.all { it.workedSec == 0L }) Note("Пока нет смен, где время известно у всех заказов.")
         Bars(BUCKETS, b.map { it.perHour?.let { v -> v / 100f } }, color = { _, v -> val top = b.mapNotNull { it.perHour }.maxOrNull() ?: 0; if (v * 100 >= top * 0.9f) GOOD else GOLD })
         TableRow(listOf("Интервал", "Отработано", "Доход", "Заказов", "Средняя выплата", "Загрузка", "₽ / час"), header = true)
         for (x in b) {
-            TableRow(listOf(BUCKETS[x.idx], if (x.workedSec > 0) hm(x.workedSec) else "не работал", rub(x.income), "${x.orders}", if (x.orders > 0) rub(x.income / x.orders) else "—",
+            TableRow(listOf(BUCKETS[x.idx], if (x.workedSec > 0) hm(x.workedSec) else "не работал", if (x.workedSec > 0) rub(x.income) else "—", if (x.workedSec > 0) "${x.orders}" else "—", if (x.orders > 0) rub(x.income / x.orders) else "—",
                 x.loadPct?.let { pct1(it) } ?: "—", x.perHour?.let { rub(it) } ?: "—"))
             Rule()
         }
         Note("Учитываются только часы, когда шла смена. Деньги относятся к интервалу завершения заказа, минуты поездки делятся между интервалами. " +
-            "Заказы без известного времени сюда не попадают. Тип дня — по началу смены.")
+            "Прочерк — данных нет, это не ноль. Тип дня — по началу смены.")
+
+        Heading("Неделя по часам", Modifier.padding(top = 14.dp))
+        val heat = s.heat(now)
+        if (heat.all { it.perHour == null }) Note("Карта заполнится, когда накопятся смены с известным временем всех заказов.")
+        else {
+            Heatmap(listOf("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс"), BUCKETS, heat.map { it.perHour })
+            Note("Доход после удержаний за час работы в каждом интервале, ₽. Зеленее — выгоднее. День — календарный: ночь с пятницы на субботу после полуночи идёт в субботу. " +
+                "Считаются только часы на линии, включая ожидание и подачу, без подтверждённых перерывов; клетки меньше чем с получасом работы пустые. Фильтр дней сверху на карту не влияет.")
+            val top = heat.filter { it.perHour != null && it.workedSec >= 3 * 3600 }.sortedByDescending { it.perHour }.take(3)
+            if (top.isNotEmpty()) Note("Лучшие интервалы с хотя бы 3 часами наблюдений: " +
+                top.joinToString(", ") { listOf("пн", "вт", "ср", "чт", "пт", "сб", "вс")[it.idx / 8] + " " + BUCKETS[it.idx % 8] + " — " + rub(it.perHour!!) + "/ч" } + ".")
+        }
     }
 }
 
@@ -451,8 +679,45 @@ private fun SettingsTab(s: State) {
             r!!.let { "Отчёт загружен: уточнено заказов ${it.updated}, добавлено ${it.added}, новых смен ${it.newShifts}, компенсаций за отмену ${it.compensations}. Без данных об удержаниях пропущено: ${it.skipped}." }
         }.getOrElse { "Не удалось прочитать файл: $it" }
     }
+    val aiSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        if (uri != null) msg = runCatching {
+            ctx.contentResolver.openOutputStream(uri)!!.use { it.write(Store.state.value.aiExport(System.currentTimeMillis()).toByteArray()) }
+            "Файл для ИИ сохранён. Отправьте его в чат ChatGPT или Claude целиком."
+        }.getOrElse { "Не удалось сохранить: $it" }
+    }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) msg = runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(Store.fullJson().toByteArray()) }; "История сохранена в файл." }.getOrElse { "Не удалось сохранить: $it" }
+        if (uri != null) msg = runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(Store.fullJson().toByteArray()) }; "Резервная копия сохранена в файл." }.getOrElse { "Не удалось сохранить: $it" }
+    }
+    var pending by remember { mutableStateOf<State?>(null) }
+    var undo by remember { mutableStateOf<java.io.File?>(null) }   // копия «до восстановления», которую сейчас возвращаем
+    val restorer = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) runCatching { Store.parseBackup(ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }) }
+            .onSuccess { pending = it }.onFailure { msg = "Не удалось прочитать копию: ${it.message ?: it}" }
+    }
+    pending?.let { b ->
+        fun about(x: State) = "${x.shifts.size} смен, ${x.orders.size} заказов" + (x.shifts.maxByOrNull { it.start }?.let { ", последняя смена ${date(it.start)}" } ?: "")
+        AlertDialog(
+            onDismissRequest = { pending = null; undo = null }, containerColor = PANEL, titleContentColor = INK, textContentColor = INK,
+            title = { Text(if (undo != null) "Вернуть данные до восстановления?" else "Восстановить из копии?", fontFamily = SERIF) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("В файле: ${about(b)}.")
+                    Text("Сейчас в приложении: ${about(s)}.")
+                    Text(if (undo != null) "Данные вернутся к состоянию до восстановления; всё, что внесено после него, пропадёт."
+                        else "Все текущие данные будут заменены содержимым файла. Перед заменой они сохранятся внутри приложения, и восстановление можно будет отменить.", color = WARN)
+                    if (b.shifts.size < s.shifts.size || b.orders.size < s.orders.size) Text("В файле меньше данных, чем сейчас в приложении — проверьте, что это нужная копия.", color = BAD)
+                }
+            },
+            confirmButton = { TextButton({
+                runCatching { Store.restore(ctx, b) }.onSuccess { made ->
+                    // Откат: и использованная копия, и только что созданная больше не нужны — кнопка отката исчезает.
+                    undo?.let { it.delete(); made.delete() }
+                    msg = "Данные восстановлены: ${about(b)}."
+                }.onFailure { msg = "Не удалось восстановить: $it" }
+                pending = null; undo = null
+            }) { Text("Заменить данные", color = GOLD) } },
+            dismissButton = { TextButton({ pending = null; undo = null }) { Text("Отмена", color = DIM) } },
+        )
     }
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -477,19 +742,35 @@ private fun SettingsTab(s: State) {
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Heading("Telegram")
-            Field("Токен бота (от @BotFather)", token, { token = it.trim() }, Modifier.fillMaxWidth(), number = false)
+            SecretField("Токен бота (от @BotFather)", token, { token = it.trim() }, Modifier.fillMaxWidth())
+            Note("Токен — это пароль от бота. Не показывайте его на скриншотах; если он засветился, перевыпустите в @BotFather командой /revoke.")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Secondary("Подключить") { scope.launch(Dispatchers.IO) { Telegram.connect(ctx, token) } }
                 Secondary("Отправить выгрузку в Telegram") { Telegram.sendExport(); msg = "Файлы поставлены в очередь отправки." }
             }
             if (tg.isNotEmpty()) Note(tg)
-            Note("Бот отвечает на /status, /last, /report, /history, /compare, /export, пока приложение запущено.")
+            Note("Бот отвечает на /status, /chart, /last, /report, /week, /heat, /history, /compare, /export, /ai, пока приложение запущено. Итоги недели приходят сами в воскресенье после 21:00.")
             Heading("Данные", Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Secondary("Загрузить отчёт парка (CSV)") { picker.launch("*/*") }
-                Secondary("Сохранить историю в файл") { saver.launch("taxi-battle-history.json") }
+                Secondary("Сохранить резервную копию") { saver.launch("rabstvo-yandexa-history-${dateIso(System.currentTimeMillis()).substring(0, 10)}.json") }
             }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Secondary("Восстановить из копии") { restorer.launch("*/*") }
+                val safety = remember(msg) { Store.lastSafety(ctx) }
+                if (safety != null) Secondary("Вернуть как было до восстановления") {
+                    runCatching { Store.parseBackup(safety.readText()) }.onSuccess { undo = safety; pending = it }.onFailure { msg = "Не удалось прочитать: $it" }
+                }
+            }
+            Note("Копия — файл rabstvo-yandexa-history-….json. Она также приходит в Telegram после каждой смены: если приложение придётся переустановить, " +
+                "скачайте последний такой файл из чата и восстановите его здесь.")
             Note("Отчёт парка уточняет реальное время заказов по номеру, добавляет прошлые смены, чаевые и оплаченные отмены. Повторная загрузка ничего не дублирует.")
+            Heading("Экспорт для ИИ", Modifier.padding(top = 10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Secondary("Сохранить файл для ИИ") { aiSaver.launch("rabstvo-yandexa-for-ai.md") }
+                Secondary("Отправить в Telegram") { Telegram.sendAiExport(); msg = "Файл для ИИ поставлен в очередь отправки." }
+            }
+            Note("Один файл со всеми сменами, заказами и расходами в рублях и с пояснением полей — его можно целиком отдать ChatGPT или Claude для анализа. В Telegram — также командой /ai.")
             Heading("Последний скриншот", Modifier.padding(top = 10.dp))
             Note(ocr.ifEmpty { "В этом запуске скриншотов не было." })
         }
@@ -534,15 +815,15 @@ private fun EndDialog(s: State, shift: Shift, close: () -> Unit) {
     FormDialog("Завершить смену?", "Завершить", t != null, {
         kopOf(fuel)?.takeIf { it > 0 }?.let { Store.addEntry(shift.id, FUEL, it, false) }
         val after = Store.updateShift(shift.id) { it.copy(end = t, odoEnd = odo.toIntOrNull() ?: it.odoEnd, breaks = it.breaks.map { b -> if (b.to == null) b.copy(to = t) else b }) }
-        after.shifts.firstOrNull { it.id == shift.id }?.let { Telegram.send(after.finalReport(it)) }
-        Telegram.sendFile("taxi-battle-history.json", Store.fullJson(after))
+        after.shifts.firstOrNull { it.id == shift.id }?.let { Telegram.send(after.finalReport(it)); Telegram.sendShiftCard(after, it) }
+        Telegram.sendFile("rabstvo-yandexa-history.json", Store.fullJson(after))
         close()
     }, close) {
         Text("Чистыми ${rub(st.net)} из ${rub(shift.goal)} · ${st.orders} заказов · ${hm(st.elapsedSec)}")
         Field("Окончание, ЧЧ:ММ", end, { end = it }, number = false)
         Field("Топливо фактически, ₽ (пусто — оставить план ${rub(st.fuel)})", fuel, { fuel = it })
         Field("Одометр на конец, км (необязательно)", odo, { odo = it })
-        Note("Итоговый отчёт и файл с историей уйдут в Telegram.")
+        Note("Итоговый отчёт, картинка с графиком смены и резервная копия уйдут в Telegram.")
     }
 }
 
@@ -570,6 +851,7 @@ private fun OrderDialog(d: Dlg.OrderForm, close: () -> Unit) {
     var payout by remember { mutableStateOf(rubField(o?.payout)) }; var tips by remember { mutableStateOf(rubField(o?.tips?.takeIf { it > 0 })) }
     var number by remember { mutableStateOf(o?.number ?: det?.number ?: "") }
     var tariff by remember { mutableStateOf(o?.tariff ?: det?.tariff ?: "") }
+    var pay by remember { mutableStateOf(o?.payment ?: det?.payment ?: "") }
     var kmv by remember { mutableStateOf((o?.meters ?: det?.meters)?.let { (it / 1000.0).toString().removeSuffix(".0") } ?: "") }
     var dur by remember { mutableStateOf((o?.durationSec ?: det?.durationSec)?.let { mmss(it) } ?: "") }
     var end by remember { mutableStateOf(o?.endAt?.let { clock(it) } ?: "") }
@@ -583,7 +865,7 @@ private fun OrderDialog(d: Dlg.OrderForm, close: () -> Unit) {
         Store.mutate { s ->
             val saved = (o ?: Order(Store.newId(), d.shiftId, 0, 0, 0, 0, 0, source = "manual")).copy(
                 fare = f!!, service = sv, park = pk, other = ot, payout = p!!, tips = kopOf(tips) ?: 0,
-                number = number.trim().ifEmpty { null }, tariff = tariff.trim().ifEmpty { null }, meters = kmv.replace(',', '.').toDoubleOrNull()?.let { (it * 1000).toInt() }, durationSec = durSec,
+                number = number.trim().ifEmpty { null }, tariff = tariff.trim().ifEmpty { null }, payment = pay.trim().ifEmpty { null }, meters = kmv.replace(',', '.').toDoubleOrNull()?.let { (it * 1000).toInt() }, durationSec = durSec,
                 endAt = t ?: o?.endAt, timeSource = if (t != null && t != o?.endAt) TimeSource.MANUAL else o?.timeSource ?: TimeSource.UNKNOWN,
                 checked = !mismatch, edited = true,   // человек посмотрел; если суммы всё равно не сходятся — пометка остаётся
             )
@@ -599,6 +881,12 @@ private fun OrderDialog(d: Dlg.OrderForm, close: () -> Unit) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field("Другие удержания", other, { other = it }, Modifier.weight(1f)); Field("Чаевые", tips, { tips = it }, Modifier.weight(1f)) }
         if (mismatch) Text("Оплата минус удержания не равна «Итого»: заказ останется с пометкой «проверить».", color = WARN)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field("Номер заказа", number, { number = it }, Modifier.weight(1f)); Field("Тариф", tariff, { tariff = it }, Modifier.weight(1f), number = false) }
+        // Исправление распознавания в одно касание: известные тарифы и способы оплаты — кнопками.
+        val known = (listOf("Эконом", "Комфорт", "Комфорт+", "Бизнес") + Store.state.value.orders.mapNotNull { it.tariff }).distinct()
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { known.forEach { t -> Chip(t, tariff == t) { tariff = t } } }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            listOf("Безналичные", "Наличные", "Корпоративный").forEach { m -> Chip(m, pay == m) { pay = if (pay == m) "" else m } }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field("Пробег, км", kmv, { kmv = it }, Modifier.weight(1f)); Field("Длительность, мм:сс", dur, { dur = it }, Modifier.weight(1f), number = false) }
         Field("Время завершения, ЧЧ:ММ (пусто — неизвестно)", end, { end = it }, number = false)
         if (o?.repaired == true) Note("Запятая в одной из сумм восстановлена распознаванием по контрольной сумме.")

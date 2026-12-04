@@ -88,7 +88,7 @@ class WatchService : Service() {
         val st = shift?.let { s.stats(it, now) }
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_directions)
-            .setContentTitle(if (shift != null && st != null) "Смена${shift.number?.let { " №$it" } ?: ""}: ${pct1(st.net * 100.0 / shift.goal)} цели" else "Такси Батл")
+            .setContentTitle(if (shift != null && st != null) "Смена${shift.number?.let { " №$it" } ?: ""}: ${pct1(st.net * 100.0 / shift.goal)} цели" else "Рабство Яндекса")
             .setContentText(st?.let { "${rub(it.income)} · ${it.perHour?.let { r -> rub(r) + "/ч" } ?: "темп —"} · ${it.orders} зак. · чистыми ${rub(it.net)}" } ?: "")
             .setOngoing(true)
             .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
