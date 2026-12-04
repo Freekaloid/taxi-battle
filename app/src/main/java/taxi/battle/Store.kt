@@ -1,0 +1,171 @@
+package taxi.battle
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.math.max
+
+// ponytail: SQLite как хранилище документов (строка = JSON-объект с числовым id) вместо Room.
+// Запись построчная и транзакционная, схема меняется без миграций таблиц; всё состояние держится в памяти
+// (тысячи заказов в год). Переходить на Room с типизированными колонками — когда понадобятся выборки в SQL.
+object Store {
+    val state = MutableStateFlow(State())
+    /** Текст последнего распознанного скриншота — для разбора ошибок распознавания. */
+    val lastOcr = MutableStateFlow("")
+    private var db: SQLiteDatabase? = null
+    private val seq = AtomicLong(0)
+
+    fun newId(): Long = seq.updateAndGet { max(it + 1, System.currentTimeMillis()) }
+
+    @Synchronized fun init(ctx: Context) {
+        if (db != null) return
+        val d = object : SQLiteOpenHelper(ctx.applicationContext, "taxi.db", null, 1) {
+            override fun onCreate(db: SQLiteDatabase) {
+                for (t in listOf("shifts", "orders", "entries", "loose")) db.execSQL("CREATE TABLE $t (id INTEGER PRIMARY KEY, json TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
+                db.execSQL("CREATE TABLE outbox (id INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL)")
+            }
+            override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
+        }.writableDatabase
+        db = d
+        fun <T> rows(t: String, f: (JSONObject) -> T) = d.rawQuery("SELECT json FROM $t ORDER BY id", null).use { c ->
+            buildList { while (c.moveToNext()) add(f(JSONObject(c.getString(0)))) }
+        }
+        val settings = d.rawQuery("SELECT v FROM kv WHERE k='settings'", null).use { if (it.moveToNext()) settings(JSONObject(it.getString(0))) else Settings() }
+        state.value = State(settings, rows("shifts", ::shift).sortedBy { it.start }, rows("orders", ::order), rows("entries", ::entry), rows("loose", ::loose))
+        seq.set(state.value.run { (shifts.map { it.id } + orders.map { it.id } + entries.map { it.id } + loose.map { it.id }).maxOrNull() ?: 0 })
+
+        // Перенос истории из версии 0.1 (shifts.json). Файл не удаляется, а переименовывается.
+        val legacy = File(ctx.applicationContext.filesDir, "shifts.json")
+        if (legacy.exists() && state.value.shifts.isEmpty()) runCatching {
+            val a = JSONArray(legacy.readText())
+            val old = List(a.length()) { i ->
+                val s = a.getJSONObject(i); val os = s.getJSONArray("orders")
+                LegacyShift(s.getLong("start"), s.optLongOrNull("end"), s.getBoolean("bought"), List(os.length()) { j ->
+                    val o = os.getJSONObject(j)
+                    LegacyOrder(o.getLong("time"), o.getDouble("fare"), o.getDouble("service"), o.getDouble("park"), o.getDouble("other"), o.getDouble("total"),
+                        o.getBoolean("checked"), o.optStringOrNull("number"), o.optStringOrNull("tariff"), if (o.isNull("km")) null else o.getDouble("km"), o.optIntOrNull("dur"))
+                })
+            }
+            mutate { it.migrateLegacy(old, ::newId) }
+            legacy.renameTo(File(legacy.path + ".migrated"))
+        }.onFailure { lastOcr.value = "Не удалось перенести старую историю: $it" }
+    }
+
+    /** Единственный путь изменения данных: считает новое состояние и построчно пишет разницу в одной транзакции. */
+    @Synchronized fun mutate(f: (State) -> State): State {
+        val old = state.value
+        val new = f(old)
+        if (new == old) return old
+        val d = db ?: return new.also { state.value = it }
+        d.beginTransaction()
+        try {
+            fun <T> sync(t: String, a: List<T>, b: List<T>, id: (T) -> Long, json: (T) -> JSONObject) {
+                if (a === b) return
+                val before = a.associateBy(id)
+                val after = b.associateBy(id)
+                for ((k, v) in after) if (before[k] != v) d.insertWithOnConflict(t, null, ContentValues().apply { put("id", k); put("json", json(v).toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+                for (k in before.keys - after.keys) d.delete(t, "id=?", arrayOf(k.toString()))
+            }
+            sync("shifts", old.shifts, new.shifts, { it.id }, ::json)
+            sync("orders", old.orders, new.orders, { it.id }, ::json)
+            sync("entries", old.entries, new.entries, { it.id }, ::json)
+            sync("loose", old.loose, new.loose, { it.id }, ::json)
+            if (old.settings != new.settings) d.insertWithOnConflict("kv", null, ContentValues().apply { put("k", "settings"); put("v", json(new.settings).toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+            d.setTransactionSuccessful()
+        } finally { d.endTransaction() }
+        state.value = new
+        return new
+    }
+
+    // ---------- Очередь отправки в Telegram: переживает отсутствие сети и перезапуск ----------
+
+    @Synchronized fun enqueue(msg: JSONObject) { db?.insert("outbox", null, ContentValues().apply { put("json", msg.toString()) }) }
+    @Synchronized fun peek(): Pair<Long, JSONObject>? = db?.rawQuery("SELECT id, json FROM outbox ORDER BY id LIMIT 1", null)?.use { if (it.moveToNext()) it.getLong(0) to JSONObject(it.getString(1)) else null }
+    @Synchronized fun sent(id: Long) { db?.delete("outbox", "id=?", arrayOf(id.toString())) }
+
+    // ---------- Действия со сменой ----------
+
+    fun startShift(car: String, start: Long, bought: Boolean, buyCost: Long, plannedEnd: Long, plannedFuel: Long, odo: Int?) = mutate { s ->
+        val st = s.settings
+        val draft = Shift(
+            id = newId(), number = if (start >= st.experimentStart) s.nextShiftNumber() else null, car = car, start = start, plannedEnd = plannedEnd,
+            bought = bought, buyCost = buyCost, plannedFuel = plannedFuel, goal = if (isWeekend(start)) st.goalWeekend else st.goalWeekday, odoStart = odo,
+        )
+        val norm = s.histNorm(draft)   // фиксируется на момент начала смены
+        s.copy(shifts = (s.shifts + draft.copy(histNorm = norm?.first, histNormN = norm?.second ?: 0)).sortedBy { it.start })
+    }
+
+    fun updateShift(id: Long, f: (Shift) -> Shift) = mutate { s -> s.copy(shifts = s.shifts.map { if (it.id == id) f(it) else it }.sortedBy { it.start }) }
+
+    fun toggleBreak(now: Long) = state.value.active?.let { a ->
+        updateShift(a.id) { if (it.onBreak) it.copy(breaks = it.breaks.dropLast(1) + it.breaks.last().copy(to = now)) else it.copy(breaks = it.breaks + Break(now, null)) }
+    }
+
+    fun addEntry(shiftId: Long, kind: String, amount: Long, income: Boolean) = mutate { it.copy(entries = it.entries + Entry(newId(), shiftId, kind, amount, income, System.currentTimeMillis())) }
+    fun saveOrder(o: Order) = mutate { s -> if (s.orders.any { it.id == o.id }) s.copy(orders = s.orders.map { if (it.id == o.id) o else it }) else s.copy(orders = s.orders + o) }
+    fun deleteOrder(id: Long) = mutate { s -> s.copy(orders = s.orders.filter { it.id != id }) }
+    fun dropLoose(id: Long) = mutate { s -> s.copy(loose = s.loose.filter { it.id != id }) }
+
+    // ---------- JSON ----------
+
+    private fun JSONObject.optLongOrNull(k: String) = if (isNull(k)) null else getLong(k)
+    private fun JSONObject.optIntOrNull(k: String) = if (isNull(k)) null else getInt(k)
+    private fun JSONObject.optStringOrNull(k: String) = if (isNull(k)) null else getString(k)
+    private fun JSONObject.set(k: String, v: Any?) = put(k, v ?: JSONObject.NULL)
+
+    fun json(o: Order): JSONObject = JSONObject().set("id", o.id).set("shiftId", o.shiftId).set("fare", o.fare).set("service", o.service).set("park", o.park)
+        .set("other", o.other).set("payout", o.payout).set("tips", o.tips).set("number", o.number).set("tariff", o.tariff).set("payment", o.payment)
+        .set("durationSec", o.durationSec).set("meters", o.meters).set("endAt", o.endAt).set("timeSource", o.timeSource.name).set("shotAt", o.shotAt)
+        .set("checked", o.checked).set("repaired", o.repaired).set("edited", o.edited).set("source", o.source)
+
+    private fun order(j: JSONObject) = Order(
+        j.getLong("id"), j.getLong("shiftId"), j.getLong("fare"), j.getLong("service"), j.getLong("park"), j.getLong("other"), j.getLong("payout"), j.optLong("tips"),
+        j.optStringOrNull("number"), j.optStringOrNull("tariff"), j.optStringOrNull("payment"), j.optIntOrNull("durationSec"), j.optIntOrNull("meters"),
+        j.optLongOrNull("endAt"), TimeSource.valueOf(j.optString("timeSource", "UNKNOWN")), j.optLongOrNull("shotAt"),
+        j.optBoolean("checked", true), j.optBoolean("repaired"), j.optBoolean("edited"), j.optString("source", "screenshot"),
+    )
+
+    fun json(s: Shift): JSONObject = JSONObject().set("id", s.id).set("number", s.number).set("car", s.car).set("start", s.start).set("end", s.end)
+        .set("plannedEnd", s.plannedEnd).set("bought", s.bought).set("buyCost", s.buyCost).set("plannedFuel", s.plannedFuel).set("goal", s.goal)
+        .set("histNorm", s.histNorm).set("histNormN", s.histNormN).set("odoStart", s.odoStart).set("odoEnd", s.odoEnd).set("imported", s.imported)
+        .set("breaks", JSONArray(s.breaks.map { JSONObject().set("from", it.from).set("to", it.to) }))
+
+    private fun shift(j: JSONObject) = Shift(
+        j.getLong("id"), j.optIntOrNull("number"), j.getString("car"), j.getLong("start"), j.optLongOrNull("end"), j.getLong("plannedEnd"), j.getBoolean("bought"),
+        j.getLong("buyCost"), j.getLong("plannedFuel"), j.getLong("goal"), j.optLongOrNull("histNorm"), j.optInt("histNormN"), j.optIntOrNull("odoStart"), j.optIntOrNull("odoEnd"),
+        j.optJSONArray("breaks")?.let { a -> List(a.length()) { i -> a.getJSONObject(i).let { Break(it.getLong("from"), it.optLongOrNull("to")) } } } ?: emptyList(),
+        j.optBoolean("imported"),
+    )
+
+    fun json(e: Entry): JSONObject = JSONObject().set("id", e.id).set("shiftId", e.shiftId).set("kind", e.kind).set("amount", e.amount).set("income", e.income).set("at", e.at)
+    private fun entry(j: JSONObject) = Entry(j.getLong("id"), j.getLong("shiftId"), j.getString("kind"), j.getLong("amount"), j.getBoolean("income"), j.getLong("at"))
+
+    private fun json(l: Loose): JSONObject = JSONObject().set("id", l.id).set("shiftId", l.shiftId).set("at", l.at).set("number", l.d.number).set("tariff", l.d.tariff)
+        .set("meters", l.d.meters).set("durationSec", l.d.durationSec).set("payment", l.d.payment)
+    private fun loose(j: JSONObject) = Loose(j.getLong("id"), j.getLong("shiftId"), j.getLong("at"),
+        Details(j.getString("number"), j.optStringOrNull("tariff"), j.optIntOrNull("meters"), j.optIntOrNull("durationSec"), j.optStringOrNull("payment")))
+
+    private fun json(s: Settings): JSONObject = JSONObject().set("goalWeekday", s.goalWeekday).set("goalWeekend", s.goalWeekend).set("buyCost", s.buyCost).set("fuel", s.fuel)
+        .set("parkBoughtPct", s.parkBoughtPct).set("parkNormalPct", s.parkNormalPct).set("nightStartHour", s.nightStartHour).set("shiftHours", s.shiftHours)
+        .set("cars", JSONArray(s.cars)).set("experimentStart", s.experimentStart)
+
+    private fun settings(j: JSONObject) = Settings().let { d ->
+        Settings(
+            j.optLong("goalWeekday", d.goalWeekday), j.optLong("goalWeekend", d.goalWeekend), j.optLong("buyCost", d.buyCost), j.optLong("fuel", d.fuel),
+            j.optDouble("parkBoughtPct", d.parkBoughtPct), j.optDouble("parkNormalPct", d.parkNormalPct), j.optInt("nightStartHour", d.nightStartHour), j.optInt("shiftHours", d.shiftHours),
+            j.optJSONArray("cars")?.let { a -> List(a.length()) { a.getString(it) } }?.takeIf { it.isNotEmpty() } ?: d.cars, j.optLong("experimentStart", d.experimentStart),
+        )
+    }
+
+    /** Полная история одним файлом — для анализа вне приложения. Токен Telegram сюда не попадает. */
+    fun fullJson(s: State = state.value): String = JSONObject()
+        .put("exported_at_msk", dateIso(System.currentTimeMillis())).put("money_unit", "kopecks").put("settings", json(s.settings))
+        .put("shifts", JSONArray(s.shifts.map(::json))).put("orders", JSONArray(s.orders.map(::json))).put("entries", JSONArray(s.entries.map(::json))).toString(1)
+}

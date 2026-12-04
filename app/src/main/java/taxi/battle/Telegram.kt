@@ -1,0 +1,141 @@
+package taxi.battle
+
+import android.content.Context
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
+import java.util.concurrent.Semaphore
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
+
+/**
+ * Бот живёт внутри приложения: сообщения уходят через очередь на диске (повтор при появлении сети),
+ * команды читаются длинным опросом. Сервера нет, поэтому бот отвечает, только пока приложение запущено.
+ * Токен хранится в закрытых настройках приложения и не попадает ни в отчёты, ни в экспорт.
+ */
+object Telegram {
+    val status = MutableStateFlow("")
+    private val wake = Semaphore(0)
+    private var started = false
+    private lateinit var app: Context
+
+    fun prefs(ctx: Context) = ctx.applicationContext.getSharedPreferences("telegram", Context.MODE_PRIVATE)
+    private val token get() = prefs(app).getString("token", "").orEmpty()
+    private val chat get() = prefs(app).getString("chat", "").orEmpty()
+
+    @Synchronized fun start(ctx: Context) {
+        if (started) return
+        started = true
+        app = ctx.applicationContext
+        thread(isDaemon = true, name = "tg-out") { while (true) { runCatching { drain() }; wake.tryAcquire(30, TimeUnit.SECONDS); wake.drainPermits() } }
+        thread(isDaemon = true, name = "tg-in") { while (true) { if (runCatching { poll() }.isFailure) Thread.sleep(15_000) } }
+    }
+
+    fun send(html: String) { Store.enqueue(JSONObject().put("text", html)); wake.release() }
+
+    fun sendFile(name: String, content: String) {
+        val f = File(app.cacheDir, "out-${System.nanoTime()}-$name").apply { writeText(content) }
+        Store.enqueue(JSONObject().put("file", f.path).put("name", name)); wake.release()
+    }
+
+    /** Четыре таблицы и полная история одним JSON. */
+    fun sendExport() {
+        val s = Store.state.value
+        sendFile("orders.csv", "﻿" + s.ordersCsv()); sendFile("shifts.csv", "﻿" + s.shiftsCsv())
+        sendFile("expenses.csv", "﻿" + s.expensesCsv()); sendFile("vehicles.csv", "﻿" + s.vehiclesCsv())
+        sendFile("taxi-battle-history.json", Store.fullJson(s))
+    }
+
+    private fun drain() {
+        if (token.isEmpty() || chat.isEmpty()) return
+        while (true) {
+            val (id, m) = Store.peek() ?: return
+            if (m.has("file")) {
+                val f = File(m.getString("file"))
+                if (f.exists()) { upload(m.getString("name"), f.readBytes()); f.delete() }
+            } else call("sendMessage", "chat_id" to chat, "text" to m.getString("text"), "parse_mode" to "HTML")
+            Store.sent(id)      // удаляется из очереди только после успешной отправки
+            status.value = ""
+        }
+    }
+
+    private fun poll() {
+        if (token.isEmpty() || chat.isEmpty()) { Thread.sleep(5_000); return }
+        val p = prefs(app)
+        val res = JSONObject(call("getUpdates", "timeout" to "25", "offset" to p.getLong("offset", 0).toString(), timeoutMs = 35_000)).getJSONArray("result")
+        for (i in 0 until res.length()) {
+            val u = res.getJSONObject(i)
+            p.edit().putLong("offset", u.getLong("update_id") + 1).apply()
+            val msg = u.optJSONObject("message") ?: continue
+            if (msg.optJSONObject("chat")?.optLong("id")?.toString() != chat) continue   // чужим чатам не отвечаем
+            command(msg.optString("text").trim().substringBefore('@').lowercase())
+        }
+    }
+
+    private fun command(cmd: String) {
+        val s = Store.state.value
+        val now = System.currentTimeMillis()
+        val cur = s.active
+        val last = cur ?: s.shifts.lastOrNull()
+        when (cmd) {
+            "/status" -> send(cur?.let { s.statusReport(it, now) } ?: "Смена не идёт.")
+            "/last" -> send(last?.let { sh -> s.ordersOf(sh).lastOrNull { it.hasDetails }?.let { s.orderReport(sh, it, sh.end ?: now, null) } } ?: "Заказов пока нет.")
+            "/report" -> send(last?.let { if (it.end != null) s.finalReport(it) else s.statusReport(it, now) } ?: "Смен пока нет.")
+            "/history" -> send(s.historyReport())
+            "/compare" -> send(s.compareReport(now))
+            "/export" -> sendExport()
+            else -> send("Команды: /status — текущая смена, /last — последний заказ, /report — отчёт, /history — история, /compare — сравнение, /export — выгрузка данных")
+        }
+    }
+
+    /** Блокирует поток. Сохраняет токен, находит чат по последнему сообщению боту и шлёт проверочное сообщение. */
+    fun connect(ctx: Context, newToken: String) {
+        val p = prefs(ctx)
+        status.value = "Подключаюсь…"
+        status.value = runCatching {
+            var c = p.getString("chat", "").orEmpty().takeIf { p.getString("token", "") == newToken }.orEmpty()
+            if (c.isEmpty()) {
+                val updates = JSONObject(call("getUpdates", token = newToken)).getJSONArray("result")
+                c = (updates.length() - 1 downTo 0).firstNotNullOfOrNull { i ->
+                    updates.getJSONObject(i).optJSONObject("message")?.optJSONObject("chat")?.optLong("id")?.takeIf { it != 0L }
+                }?.toString() ?: return@runCatching "Токен принят. Теперь напишите боту любое сообщение в Telegram и нажмите ещё раз."
+            }
+            call("sendMessage", "chat_id" to c, "text" to "Такси Батл подключён. Команды: /status /last /report /history /compare /export", token = newToken)
+            p.edit().putString("token", newToken).putString("chat", c).apply()
+            wake.release()
+            "Telegram подключён, проверочное сообщение отправлено."
+        }.getOrElse { "Telegram: ошибка — $it" }
+    }
+
+    private fun call(method: String, vararg params: Pair<String, String>, token: String = this.token, timeoutMs: Int = 15_000): String {
+        val c = URL("https://api.telegram.org/bot$token/$method").openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = timeoutMs; c.requestMethod = "POST"; c.doOutput = true
+        c.outputStream.use { o -> o.write(params.joinToString("&") { (k, v) -> "$k=" + URLEncoder.encode(v, "UTF-8") }.toByteArray()) }
+        return body(c)
+    }
+
+    private fun upload(name: String, bytes: ByteArray) {
+        val b = "----taxi" + System.nanoTime()
+        val c = URL("https://api.telegram.org/bot$token/sendDocument").openConnection() as HttpURLConnection
+        c.connectTimeout = 10_000; c.readTimeout = 60_000; c.requestMethod = "POST"; c.doOutput = true
+        c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$b")
+        c.outputStream.use { o ->
+            o.write("--$b\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n$chat\r\n".toByteArray())
+            o.write("--$b\r\nContent-Disposition: form-data; name=\"document\"; filename=\"$name\"\r\nContent-Type: application/octet-stream\r\n\r\n".toByteArray())
+            o.write(bytes); o.write("\r\n--$b--\r\n".toByteArray())
+        }
+        body(c)
+    }
+
+    private fun body(c: HttpURLConnection): String {
+        if (c.responseCode != 200) {
+            val err = c.errorStream?.bufferedReader()?.readText()?.take(200)
+            status.value = "Telegram: не отправлено — HTTP ${c.responseCode} $err"
+            error("HTTP ${c.responseCode} $err")
+        }
+        return c.inputStream.bufferedReader().readText()
+    }
+}
