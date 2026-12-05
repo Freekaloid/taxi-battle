@@ -4,3 +4,6 @@ local.properties
 .kotlin/
 samples/
 screens/
+
+# Диагностика экранов Яндекс Про: там адреса поездок
+dumps/

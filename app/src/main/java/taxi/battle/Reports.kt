@@ -9,6 +9,23 @@ private fun Shift.title() = "СМЕНА " + (number?.let { "№$it" } ?: date(st
 
 private fun pctText(part: Long, whole: Long) = pctOf(part, whole)?.let { " (${pct(it)})" } ?: ""
 
+/** Детали из раскрытой карточки Яндекс Про, если автопилот их снял. */
+fun orderExtra(o: Order): String? = listOfNotNull(
+    o.surge?.takeIf { it > 0 }?.let { "📈 Повышенный спрос: ${rubK(it)}${pctText(it, o.fare)}" },
+    o.commissionPct?.let { p -> "🎖 Комиссия Яндекса ${pct(p)}" + (o.commissionBasePct?.let { b -> " вместо ${pct(b)}" + (o.loyaltySaving?.let { " — уровень сэкономил ${rubK(it)}" } ?: "") } ?: "") },
+    o.modeFee?.let { "Режим «Гибкий» / «Точка Б»: ${rubK(it)}${pctText(it, o.fare)}" },
+    o.vat?.let { "НДС внутри комиссии: ${rubK(it)}" },
+    o.loyaltyPts?.let { "Баллы лояльности: +$it" },
+    listOfNotNull(o.pickupSec?.let { "подача ${minSec(it)}" }, o.waitSec?.let { "ожидание пассажира ${minSec(it)}" }, o.lateSec?.let { late(it) })
+        .takeIf { it.isNotEmpty() }?.let { "🚗 " + it.joinToString(" · ") },
+).takeIf { it.isNotEmpty() }?.joinToString("\n")
+
+/** «10 мин 3 с», «15 с». */
+fun minSec(sec: Long): String = if (sec >= 60) "${sec / 60} мин" + (if (sec % 60 != 0L && sec < 600) " ${sec % 60} с" else "") else "$sec с"
+
+/** Опоздание к подаче относительно ожидаемого: «опоздал на 46 с» / «раньше на 2 мин». */
+fun late(sec: Long): String = if (sec > 0) "опоздал к подаче на ${minSec(sec)}" else "к подаче раньше на ${minSec(-sec)}"
+
 // ---------- Текстовая графика для Telegram ----------
 
 /** Шкала из 10 делений: ▰▰▰▰▰▰▰▱▱▱. Больше 100% — полная шкала. */
@@ -135,6 +152,8 @@ fun State.orderReport(shift: Shift, o: Order, now: Long, before: ShiftStats?): S
         appendLine("Парк: −${rubK(o.park)}${pctText(o.park, o.fare)}")
         appendLine("Другие удержания: −${rubK(o.other)}${pctText(o.other, o.fare)}")
         appendLine("Получено: <b>${rubK(o.payout)}</b>${pctText(o.fare - o.payout, o.fare).replace("(", "(удержано ")}")
+        if (o.tips > 0) appendLine("Чаевые: +${rubK(o.tips)} · всего с чаевыми <b>${rubK(o.income)}</b>")
+        orderExtra(o)?.let { appendLine(it) }
         if (!o.checked) appendLine("⚠️ Суммы на экране не сходятся — проверьте заказ.")
         if (o.repaired) appendLine("ℹ️ Запятая в сумме восстановлена распознаванием.")
         appendLine()
@@ -264,11 +283,12 @@ fun State.compareReport(now: Long): String {
 private fun csv(vararg v: Any?) = v.joinToString(";") { (it ?: "").toString().replace(';', ',').replace('\n', ' ') }
 private fun money(k: Long) = String.format(Locale.ROOT, "%.2f", k / 100.0)
 
-fun State.ordersCsv() = (listOf("id;shift_id;shift_number;car;number;end_at_msk;time_source;tariff;payment;fare;service;park;other;payout;tips;duration_sec;meters;checked;repaired;edited;source") +
+fun State.ordersCsv() = (listOf("id;shift_id;shift_number;car;number;end_at_msk;time_source;tariff;payment;fare;service;park;other;payout;tips;duration_sec;meters;checked;repaired;edited;source;surge;commission_pct;commission_base_pct;mode_fee;vat;loyalty_pts") +
     orders.sortedBy { it.sortKey }.map { o ->
         val s = shifts.firstOrNull { it.id == o.shiftId }
         csv(o.id, o.shiftId, s?.number, s?.car, o.number, o.endAt?.let { dateIso(it) }, o.timeSource, o.tariff, o.payment, money(o.fare), money(o.service), money(o.park), money(o.other),
-            money(o.payout), money(o.tips), o.durationSec, o.meters, o.checked, o.repaired, o.edited, o.source)
+            money(o.payout), money(o.tips), o.durationSec, o.meters, o.checked, o.repaired, o.edited, o.source,
+            o.surge?.let { money(it) }, o.commissionPct, o.commissionBasePct, o.modeFee?.let { money(it) }, o.vat?.let { money(it) }, o.loyaltyPts)
     }).joinToString("\n")
 
 fun State.shiftsCsv() = (listOf("id;number;car;start_msk;end_msk;planned_end_msk;bought;buy_cost;planned_fuel;goal;hist_norm;hist_norm_n;odo_start;odo_end;break_sec;imported;orders;gross;income;costs;net") +
@@ -341,6 +361,9 @@ fun State.aiExport(now: Long): String {
         appendLine("- Время заказа «неизвестно» — заказ загружен по скриншоту задним числом; для анализа по часам такие заказы не годятся.")
         appendLine("- ожидание_до_мин — минуты без пассажира перед заказом (от конца прошлого или начала смены), без подтверждённых перерывов.")
         appendLine("- Смены короче 6 часов в нормы и сравнения приложения не входят, но в таблице есть.")
+        appendLine("- Поля «повышенный_спрос … опоздание_к_подаче_мин» есть только у заказов, снятых автопилотом из раскрытой карточки Яндекс Про; пусто — данных нет, а не ноль.")
+        appendLine("- У таких заказов «завершён» — точное «Выполнено» из карточки; подача — от «Создан» до «На месте», ожидание пассажира — от «На месте» до «В пути».")
+        appendLine("- В конце — распознанный текст карточек (до 30 последних). Его читала латинская модель OCR: кириллица в нём искажена латинскими двойниками, числа надёжны.")
         appendLine()
         appendLine("## Настройки")
         val st = settings
@@ -369,14 +392,23 @@ fun State.aiExport(now: Long): String {
         appendLine()
         appendLine("## Заказы")
         appendLine("```csv")
-        appendLine("смена;номер_заказа;завершён;источник_времени;тариф;оплата;выручка;яндекс;парк;другие;получено;чаевые;мин_поездки;км;ожидание_до_мин;суммы_сходятся")
+        appendLine("смена;номер_заказа;завершён;источник_времени;тариф;оплата;выручка;яндекс;парк;другие;получено;чаевые;мин_поездки;км;ожидание_до_мин;суммы_сходятся;повышенный_спрос;комиссия_яндекса_проц;комиссия_без_уровня_проц;режим_дохода;ндс_в_комиссии;баллы_лояльности;создан;на_месте;в_пути;подача_мин;ожидание_пассажира_мин;опоздание_к_подаче_мин")
         for (sh in shifts.sortedBy { it.start }) for (o in ordersOf(sh)) {
             appendLine(csv(num(sh), o.number, o.endAt?.let { dateIso(it) } ?: "неизвестно",
-                when (o.timeSource) { TimeSource.REPORT -> "отчёт парка"; TimeSource.SCREENSHOT -> "скриншот"; TimeSource.MANUAL -> "вручную"; TimeSource.UNKNOWN -> "неизвестно" },
+                when (o.timeSource) { TimeSource.REPORT -> "отчёт парка"; TimeSource.SCREENSHOT -> "скриншот"; TimeSource.MANUAL -> "вручную"; TimeSource.UNKNOWN -> "неизвестно" ; TimeSource.CARD -> "карточка Яндекс Про" },
                 o.tariff, o.payment, money(o.fare), money(o.service), money(o.park), money(o.other), money(o.payout + o.tips), money(o.tips),
-                o.durationSec?.let { r1(it / 60.0) }, o.meters?.let { r1(it / 1000.0) }, g.before[o.id]?.let { r1(it / 60.0) }, if (o.checked) "да" else "нет"))
+                o.durationSec?.let { r1(it / 60.0) }, o.meters?.let { r1(it / 1000.0) }, g.before[o.id]?.let { r1(it / 60.0) }, if (o.checked) "да" else "нет",
+                o.surge?.let { money(it) }, o.commissionPct, o.commissionBasePct, o.modeFee?.let { money(it) }, o.vat?.let { money(it) }, o.loyaltyPts,
+                o.createdAt?.let { dateIso(it) }, o.arrivedAt?.let { dateIso(it) }, o.pickedAt?.let { dateIso(it) },
+                o.pickupSec?.let { r1(it / 60.0) }, o.waitSec?.let { r1(it / 60.0) }, o.lateSec?.let { r1(it / 60.0) }))
         }
         appendLine("```")
+        val cards = orders.filter { it.card != null }.sortedBy { it.sortKey }.takeLast(30)
+        if (cards.isNotEmpty()) {
+            appendLine()
+            appendLine("## Тексты карточек Яндекс Про")
+            for (o in cards) { appendLine("### Заказ ${o.number ?: "?"}"); appendLine("```"); appendLine(o.card); appendLine("```") }
+        }
         if (entries.isNotEmpty()) {
             appendLine()
             appendLine("## Расходы и доходы вне заказов")

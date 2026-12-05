@@ -22,7 +22,8 @@ val MSK: TimeZone = TimeZone.getTimeZone("GMT+3")
 /** 04.12.2026 00:00 МСК — с этой даты смены получают номера эксперимента. */
 const val EXPERIMENT_START = 1796331600000L
 
-enum class TimeSource { REPORT, SCREENSHOT, MANUAL, UNKNOWN }
+/** CARD — время начала из карточки заказа в истории Яндекс Про (автопилот) плюс длительность поездки. */
+enum class TimeSource { REPORT, SCREENSHOT, MANUAL, UNKNOWN, CARD }
 
 data class Settings(
     val goalWeekday: Long = 11_000_00,
@@ -58,7 +59,29 @@ data class Order(
     val repaired: Boolean = false, // запятая восстановлена распознаванием по контрольной сумме
     val edited: Boolean = false,
     val source: String = "screenshot",
+    // Из раскрытой карточки в истории Яндекс Про (автопилот). null — не снималось.
+    val surge: Long? = null,              // повышенный спрос внутри оплаты
+    val commissionPct: Double? = null,    // комиссия Яндекса за заказ, %
+    val commissionBasePct: Double? = null,// без скидки за уровень лояльности, %
+    val modeFee: Long? = null,            // режим дохода «Гибкий» / «Точка Б»
+    val vat: Long? = null,                // НДС внутри комиссии Яндекса
+    val priorityPts: Int? = null,
+    val loyaltyPts: Int? = null,
+    val card: String? = null,             // весь распознанный текст карточки — для анализа вне приложения
+    // Этапы из раскрытой «Длительности поездки», epoch-мс.
+    val createdAt: Long? = null,          // заказ создан (назначен)
+    val arrivedAt: Long? = null,          // на месте подачи
+    val pickedAt: Long? = null,           // пассажир сел — «В пути»
+    val etaAt: Long? = null,              // ожидаемое время подачи
 ) {
+    /** Подача: от назначения до «На месте» — время без пассажира на каждый заказ. */
+    val pickupSec get() = if (createdAt != null && arrivedAt != null) (arrivedAt - createdAt) / 1000 else null
+    /** Ожидание пассажира на месте. */
+    val waitSec get() = if (arrivedAt != null && pickedAt != null) (pickedAt - arrivedAt) / 1000 else null
+    /** Опоздание к подаче относительно ожидаемого (меньше нуля — приехал раньше). */
+    val lateSec get() = if (arrivedAt != null && etaAt != null) (arrivedAt - etaAt) / 1000 else null
+    /** Сколько сэкономила скидка за уровень лояльности (по проценту «снижена с …»). */
+    val loyaltySaving get() = if (commissionPct != null && commissionBasePct != null) Math.round(fare * (commissionBasePct - commissionPct) / 100) else null
     val hasDetails get() = number != null || durationSec != null || meters != null
     val startAt get() = if (endAt != null && durationSec != null) endAt - durationSec * 1000L else null
     val income get() = payout + tips
@@ -136,6 +159,7 @@ fun hm(sec: Int): String = hm(sec.toLong())
 fun mmss(sec: Int): String = "%d:%02d".format(sec / 60, sec % 60)
 fun km(meters: Long): String = "${(meters + 500) / 1000} км"
 fun clock(t: Long): String = SimpleDateFormat("HH:mm", Locale.ROOT).apply { timeZone = MSK }.format(Date(t))
+fun clockSec(t: Long): String = SimpleDateFormat("HH:mm:ss", Locale.ROOT).apply { timeZone = MSK }.format(Date(t))
 fun date(t: Long): String = SimpleDateFormat("d MMM, EEE", Locale("ru")).apply { timeZone = MSK }.format(Date(t))
 fun dateIso(t: Long): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ROOT).apply { timeZone = MSK }.format(Date(t))
 /** Деление с округлением до ближайшего — для ставок «за час» и «за километр». */

@@ -340,9 +340,22 @@ private fun OrderCard(s: State, o: Order, g: Gaps, shift: Shift, open: (Dlg) -> 
         Note(listOfNotNull(
             o.number?.let { "№$it" }, o.tariff ?: "тариф не распознан", o.payment ?: "оплата не указана",
             when (o.source) { "report" -> "из отчёта парка"; "manual" -> "введён вручную"; else -> "по скриншотам" },
-            when (o.timeSource) { TimeSource.REPORT -> "время из отчёта парка"; TimeSource.SCREENSHOT -> "время по скриншоту"; TimeSource.MANUAL -> "время введено вручную"; TimeSource.UNKNOWN -> "время неизвестно" },
+            when (o.timeSource) { TimeSource.REPORT -> "время из отчёта парка"; TimeSource.SCREENSHOT -> "время по скриншоту"; TimeSource.MANUAL -> "время введено вручную"; TimeSource.UNKNOWN -> "время неизвестно"; TimeSource.CARD -> "время из карточки Яндекс Про" },
             if (o.edited) "исправлен вручную" else null,
         ).joinToString(" · "))
+        if (o.card != null) Row(Modifier.fillMaxWidth()) {
+            Metric("Повышенный спрос", o.surge?.let { rub(it) + (pctOf(it, o.fare)?.let { p -> " · ${pct1(p)}" } ?: "") } ?: "—", Modifier.weight(1f), size = 19.sp)
+            Metric("Комиссия Яндекса", o.commissionPct?.let { pct(it) + (o.commissionBasePct?.let { b -> " вместо ${pct(b)}" } ?: "") } ?: "—", Modifier.weight(1f), size = 19.sp)
+            Metric("Уровень сэкономил", o.loyaltySaving?.let { rub(it) } ?: "—", Modifier.weight(1f), GOOD, size = 19.sp)
+            Metric("Режим дохода", o.modeFee?.let { rub(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
+            Metric("НДС в комиссии", o.vat?.let { rub(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
+        }
+        if (o.createdAt != null) Note(listOfNotNull(
+            "создан ${clockSec(o.createdAt)}", o.pickupSec?.let { "подача ${minSec(it)}" }, o.waitSec?.let { "ожидание пассажира ${minSec(it)}" },
+            o.lateSec?.let { late(it) }, o.endAt?.let { "выполнен ${clockSec(it)}" },
+        ).joinToString(" · "))
+        o.loyaltyPts?.let { Note("баллы лояльности +$it") }
+        if (o.tips > 0) Note("чаевые +${rubK(o.tips)}")
         v.comment?.let { Text(it, fontSize = 16.sp) }
         if (!o.checked) Text("Оплата минус удержания не равна «Итого» — проверьте суммы.", color = WARN)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Secondary("Исправить") { open(Dlg.OrderForm(o, shift.id)) } }
@@ -497,6 +510,13 @@ private fun TariffsTab(s: State) {
                 r.perKm?.let { rubK(it) } ?: "—", r.perRideHour?.let { rub(it) } ?: "—", r.deductedPct?.let { pct1(it) } ?: "—", r.incomeShare?.let { pct1(it) } ?: "—", r.rideShare?.let { pct1(it) } ?: "—"))
             Rule()
         }
+        val src = if (all || cur == null) s.orders else s.ordersOf(cur)
+        val bySurge = src.filter { it.card != null }.groupBy { it.tariff ?: UNKNOWN_TARIFF }
+        if (bySurge.isNotEmpty()) {
+            Note("Повышенный спрос по тарифам (только заказы, снятые автопилотом):")
+            for ((t, os) in bySurge) Note("$t: ${rub(os.sumOf { it.surge ?: 0L })} спроса из ${rub(os.sumOf { it.fare })} · " +
+                (pctOf(os.sumOf { it.surge ?: 0L }, os.sumOf { it.fare })?.let { pct1(it) } ?: "—") + " · со спросом ${os.count { (it.surge ?: 0L) > 0 }} из ${os.size}")
+        }
         if (rows.size >= 2) Bars(rows.map { it.name }, rows.map { it.perRideHour?.let { v -> v / 100f } }, height = 180.dp)
         Note("Столбцы — доход за час поездки. Средний чек сам по себе не показывает выгодность тарифа: сравнивайте ₽ за километр и ₽ за час поездки. " +
             "Если включены оба тарифа сразу, ожидание перед заказом нельзя отнести к конкретному тарифу, поэтому оно здесь не учитывается.")
@@ -543,6 +563,7 @@ private fun CommissionTab(s: State, now: Long) {
             Heading("Комиссия Яндекса по сменам", Modifier.padding(top = 10.dp))
             if (shifts.size >= 2) LineChart(listOf(Triple("комиссия и услуги сервиса, %", GOLD, shifts.mapIndexedNotNull { i, sh -> s.stats(sh, sh.end ?: now).servicePct?.let { i.toFloat() to it.toFloat() } })), unit = "%", height = 160.dp)
             Note("По горизонтали — последние ${shifts.size} смен по порядку.")
+            CardStatsPanel(s)
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Heading("Покупка смены или комиссия")
@@ -559,6 +580,34 @@ private fun CommissionTab(s: State, now: Long) {
                 "Заказы после окончания оплаченного периода в сравнение не входят.")
             BuyCalculator(s)
         }
+    }
+}
+
+/** Детали из карточек Яндекс Про: спрос, настоящая ставка Яндекса, экономия на уровне, режим дохода, НДС. */
+@Composable
+private fun CardStatsPanel(s: State) {
+    Heading("Из карточек Яндекс Про", Modifier.padding(top = 14.dp))
+    val cur = s.active ?: s.shifts.lastOrNull()
+    val rows = listOfNotNull(
+        cardStats(s.orders)?.let { "Вся история" to it },
+        cur?.let { sh -> cardStats(s.ordersOf(sh))?.let { "Последняя смена" to it } },
+    )
+    if (rows.isEmpty()) { Note("Пока нет заказов, снятых автопилотом. Кнопка «Рассчитать рабство» раскрывает карточку заказа в истории Яндекс Про и забирает спрос, ставку комиссии, режим дохода и НДС."); return }
+    TableRow(listOf("", "Заказов", "Спрос", "Доля спроса", "Ставка Яндекса", "Без уровня", "Уровень сэкономил", "Режим дохода", "НДС"), header = true)
+    for ((name, c) in rows) {
+        TableRow(listOf(name, "${c.n}", rub(c.surge), (c.surgeShare?.let { pct1(it) } ?: "—") + " · ${c.surgeOrders} зак.", c.commissionPct?.let { pct(it) } ?: "—",
+            c.basePct?.let { pct(it) } ?: "—", rub(c.saving), rub(c.mode), rub(c.vat)))
+        Rule()
+    }
+    TableRow(listOf("Время в среднем", "Подача", "Ожидание пассажира", "К подаче", "Без заказа между заказами"), header = true)
+    for ((name, c) in rows) {
+        TableRow(listOf(name, c.pickupSec?.let { minSec(it) } ?: "—", c.waitSec?.let { minSec(it) } ?: "—", c.lateSec?.let { (if (it > 0) "+" else "−") + minSec(kotlin.math.abs(it)) } ?: "—",
+            c.idleSec?.let { minSec(it) + " (${c.idleN})" } ?: "—"))
+        Rule()
+    }
+    rows.first().second.let { c ->
+        Note("Спрос — надбавка повышенного спроса внутри оплаты пассажира. Ставка Яндекса — комиссия за заказ без режима дохода; «без уровня» — какой она была бы без скидки " +
+            "за уровень в программе лояльности. Баллы лояльности: +${c.loyaltyPts}. Считается только по заказам, снятым автопилотом.")
     }
 }
 
@@ -620,6 +669,13 @@ private fun HoursTab(s: State, now: Long) {
             TableRow(listOf(BUCKETS[x.idx], if (x.workedSec > 0) hm(x.workedSec) else "не работал", if (x.workedSec > 0) rub(x.income) else "—", if (x.workedSec > 0) "${x.orders}" else "—", if (x.orders > 0) rub(x.income / x.orders) else "—",
                 x.loadPct?.let { pct1(it) } ?: "—", x.perHour?.let { rub(it) } ?: "—"))
             Rule()
+        }
+        val surged = s.orders.filter { it.card != null && it.endAt != null && (type < 0 || s.shifts.firstOrNull { sh -> sh.id == it.shiftId }?.let { sh -> dayType(sh.start) == type } == true) }
+        if (surged.isNotEmpty()) {
+            Heading("Повышенный спрос по времени", Modifier.padding(top = 10.dp))
+            val g = surged.groupBy { bucketOf(it.endAt!!) }
+            Bars(BUCKETS, (0..7).map { i -> g[i]?.let { os -> pctOf(os.sumOf { it.surge ?: 0L }, os.sumOf { it.fare })?.toFloat() } }, height = 160.dp, format = { pct1(it.toDouble()) })
+            Note("Доля надбавки за спрос в оплате пассажира по интервалу завершения заказа. Только заказы, снятые автопилотом: ${surged.size}.")
         }
         Note("Учитываются только часы, когда шла смена. Деньги относятся к интервалу завершения заказа, минуты поездки делятся между интервалами. " +
             "Прочерк — данных нет, это не ноль. Тип дня — по началу смены.")
@@ -771,6 +827,20 @@ private fun SettingsTab(s: State) {
                 Secondary("Отправить в Telegram") { Telegram.sendAiExport(); msg = "Файл для ИИ поставлен в очередь отправки." }
             }
             Note("Один файл со всеми сменами, заказами и расходами в рублях и с пояснением полей — его можно целиком отдать ChatGPT или Claude для анализа. В Telegram — также командой /ai.")
+            Heading("Яндекс Про: помощник", Modifier.padding(top = 10.dp))
+            val auto by AutoService.running.collectAsState()
+            Note(if (auto) "Служба включена: кнопка «Рассчитать рабство» видна поверх приложений." else "Служба выключена.", color = if (auto) GOOD else DIM)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Secondary(if (auto) "Выключить в настройках Android" else "Включить в настройках Android") {
+                    ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+            Note("После заказа откройте главный экран Яндекс Про и коснитесь «Рассчитать рабство»: кнопка сама откроет Профиль → История заказов → " +
+                "последний завершённый, раскроет все блоки, снимет суммы, спрос, комиссию, НДС и этапы поездки и вернёт на главный экран. " +
+                "Нужна идущая смена. Если на экране что-то не то, автопилот останавливается и ничего не нажимает. " +
+                "Долгое нажатие на кнопку — отправить диагностику в Telegram. Кнопку можно перетащить пальцем.")
+            Note("Включение: «Включить в настройках Android» → «Установленные» (или «Скачанные») приложения → «Рабство Яндекса — помощник». " +
+                "Если переключатель серый: «Настройки → Приложения → Рабство Яндекса → ⋮ → Разрешить ограниченные настройки».")
             Heading("Последний скриншот", Modifier.padding(top = 10.dp))
             Note(ocr.ifEmpty { "В этом запуске скриншотов не было." })
         }

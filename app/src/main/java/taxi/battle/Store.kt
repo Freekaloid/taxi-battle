@@ -118,18 +118,25 @@ object Store {
     private fun JSONObject.optLongOrNull(k: String) = if (isNull(k)) null else getLong(k)
     private fun JSONObject.optIntOrNull(k: String) = if (isNull(k)) null else getInt(k)
     private fun JSONObject.optStringOrNull(k: String) = if (isNull(k)) null else getString(k)
+    private fun JSONObject.optDoubleOrNull(k: String) = if (isNull(k)) null else getDouble(k)
     private fun JSONObject.set(k: String, v: Any?) = put(k, v ?: JSONObject.NULL)
 
     fun json(o: Order): JSONObject = JSONObject().set("id", o.id).set("shiftId", o.shiftId).set("fare", o.fare).set("service", o.service).set("park", o.park)
         .set("other", o.other).set("payout", o.payout).set("tips", o.tips).set("number", o.number).set("tariff", o.tariff).set("payment", o.payment)
         .set("durationSec", o.durationSec).set("meters", o.meters).set("endAt", o.endAt).set("timeSource", o.timeSource.name).set("shotAt", o.shotAt)
         .set("checked", o.checked).set("repaired", o.repaired).set("edited", o.edited).set("source", o.source)
+        .set("surge", o.surge).set("commissionPct", o.commissionPct).set("commissionBasePct", o.commissionBasePct).set("modeFee", o.modeFee)
+        .set("vat", o.vat).set("priorityPts", o.priorityPts).set("loyaltyPts", o.loyaltyPts).set("card", o.card)
+        .set("createdAt", o.createdAt).set("arrivedAt", o.arrivedAt).set("pickedAt", o.pickedAt).set("etaAt", o.etaAt)
 
     private fun order(j: JSONObject) = Order(
         j.getLong("id"), j.getLong("shiftId"), j.getLong("fare"), j.getLong("service"), j.getLong("park"), j.getLong("other"), j.getLong("payout"), j.optLong("tips"),
         j.optStringOrNull("number"), j.optStringOrNull("tariff"), j.optStringOrNull("payment"), j.optIntOrNull("durationSec"), j.optIntOrNull("meters"),
         j.optLongOrNull("endAt"), TimeSource.valueOf(j.optString("timeSource", "UNKNOWN")), j.optLongOrNull("shotAt"),
         j.optBoolean("checked", true), j.optBoolean("repaired"), j.optBoolean("edited"), j.optString("source", "screenshot"),
+        j.optLongOrNull("surge"), j.optDoubleOrNull("commissionPct"), j.optDoubleOrNull("commissionBasePct"), j.optLongOrNull("modeFee"),
+        j.optLongOrNull("vat"), j.optIntOrNull("priorityPts"), j.optIntOrNull("loyaltyPts"), j.optStringOrNull("card"),
+        j.optLongOrNull("createdAt"), j.optLongOrNull("arrivedAt"), j.optLongOrNull("pickedAt"), j.optLongOrNull("etaAt"),
     )
 
     fun json(s: Shift): JSONObject = JSONObject().set("id", s.id).set("number", s.number).set("car", s.car).set("start", s.start).set("end", s.end)

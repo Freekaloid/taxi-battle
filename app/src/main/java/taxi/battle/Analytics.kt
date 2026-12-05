@@ -345,6 +345,50 @@ fun State.orderView(o: Order, g: Gaps, base: List<Order>): OrderView {
     return OrderView(perKm, perRide, gap, withGap, pctOf(o.fare - o.payout, o.fare), parts.joinToString(" ").ifEmpty { null })
 }
 
+// ---------- Детали из карточек Яндекс Про (автопилот) ----------
+
+/**
+ * Сводка по заказам, снятым автопилотом из раскрытой карточки. Считается только по ним: у остальных этих данных нет,
+ * и подставлять ноль было бы неправдой. Проценты — средневзвешенные по стоимости заказов.
+ */
+data class CardStats(
+    val n: Int, val fare: Long,
+    val surge: Long, val surgeOrders: Int,                 // сумма повышенного спроса и сколько заказов с ним
+    val commissionPct: Double?, val basePct: Double?,      // фактическая ставка Яндекса и без скидки за уровень
+    val saving: Long,                                      // сэкономлено благодаря уровню лояльности
+    val mode: Long, val vat: Long,
+    val loyaltyPts: Int,
+    val pickupSec: Long?, val waitSec: Long?, val lateSec: Long?,   // средние: подача, ожидание пассажира, опоздание к подаче
+    val idleSec: Long?, val idleN: Int,                             // среднее время без заказа между соседними заказами смены
+) {
+    val surgeShare get() = pctOf(surge, fare)
+}
+
+/** Без заказа: от «Выполнено» прошлого заказа смены до «Создан» следующего, секунды. Только когда оба сняты из карточки. */
+fun idleGaps(os: List<Order>): List<Long> = os.filter { it.createdAt != null && it.endAt != null && it.timeSource == TimeSource.CARD }
+    .groupBy { it.shiftId }.values.flatMap { xs ->
+        xs.sortedBy { it.createdAt }.zipWithNext().mapNotNull { (a, b) -> ((b.createdAt!! - a.endAt!!) / 1000).takeIf { it in 0L..3L * 3600 } }
+    }
+
+fun cardStats(os: List<Order>): CardStats? {
+    val xs = os.filter { it.card != null }
+    if (xs.isEmpty()) return null
+    val withPct = xs.filter { it.commissionPct != null }
+    val withBase = withPct.filter { it.commissionBasePct != null }
+    fun wavg(ys: List<Order>, f: (Order) -> Double) = ys.sumOf { it.fare }.takeIf { it > 0 }?.let { total -> ys.sumOf { it.fare * f(it) } / total }
+    return CardStats(
+        n = xs.size, fare = xs.sumOf { it.fare },
+        surge = xs.sumOf { it.surge ?: 0L }, surgeOrders = xs.count { (it.surge ?: 0L) > 0 },
+        commissionPct = wavg(withPct) { it.commissionPct!! }, basePct = wavg(withBase) { it.commissionBasePct!! },
+        saving = xs.sumOf { it.loyaltySaving ?: 0L }, mode = xs.sumOf { it.modeFee ?: 0L }, vat = xs.sumOf { it.vat ?: 0L },
+        loyaltyPts = xs.sumOf { it.loyaltyPts ?: 0 },
+        pickupSec = xs.mapNotNull { it.pickupSec }.takeIf { it.isNotEmpty() }?.average()?.toLong(),
+        waitSec = xs.mapNotNull { it.waitSec }.takeIf { it.isNotEmpty() }?.average()?.toLong(),
+        lateSec = xs.mapNotNull { it.lateSec }.takeIf { it.isNotEmpty() }?.average()?.toLong(),
+        idleSec = idleGaps(os).takeIf { it.isNotEmpty() }?.average()?.toLong(), idleN = idleGaps(os).size,
+    )
+}
+
 // ---------- Комиссии и сравнение режимов ----------
 
 /** Режим заказа виден по комиссии парка: около 4,5% при купленной смене против 1% при обычной. */
