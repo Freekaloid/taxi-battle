@@ -7,6 +7,7 @@ import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.SystemClock
 import android.view.Display
 import android.view.Gravity
@@ -14,7 +15,6 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
-import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -34,46 +34,53 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.math.abs
 
-/**
- * Служба специальных возможностей для Яндекс Про. Яндекс Про прячет содержимое экранов от таких служб,
- * поэтому автопилот работает «глазами»: делает снимок экрана, распознаёт его тем же OCR, что и скриншоты,
- * и нажимает туда, где нашёл нужную надпись. Перед каждым нажатием проверяет, что экран тот, что ожидался;
- * если нет — останавливается и ничего больше не трогает.
- *
- * Кнопка поверх приложений: касание — автопилот (забрать последний завершённый заказ из истории),
- * долгое нажатие — записать структуру экрана в Telegram (диагностика), перетаскивание — передвинуть.
- */
+/** Сбор по явному нажатию. Все жесты проходят через act. */
 class AutoService : AccessibilityService() {
     companion object {
         val running = MutableStateFlow(false)
         const val YP = "ru.yandex.taximeter"
     }
 
-    private class Stop(msg: String) : Exception(msg)
-
     private val scope = MainScope()
     private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private var button: View? = null
-    private var params: WindowManager.LayoutParams? = null
     private var subtitle: TextView? = null
     private var job: Job? = null
-    private var shots = 0
-    @Volatile private var lastPackage = ""
+    private val run = PilotRun()
+    private var shiftId: Long? = null
+    private var windowId = -1
+    private var revision = 0L
 
     override fun onServiceConnected() {
+        if (Build.VERSION.SDK_INT < 30) {
+            toast(PilotStop.API.reason, true)
+            disableSelf()
+            return
+        }
         Store.init(this)
         Telegram.start(this)
         running.value = true
         showButton()
     }
 
-    override fun onAccessibilityEvent(e: AccessibilityEvent?) {
-        if (e?.eventType != AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) return
-        val p = e.packageName?.toString() ?: return
-        if (p != "com.android.systemui") lastPackage = p
+    private fun stop(code: PilotStop) {
+        run.end()
+        job?.cancel()
+        result(code)
     }
 
-    override fun onInterrupt() = Unit
+    override fun onAccessibilityEvent(e: AccessibilityEvent?) {
+        if (job?.isActive != true || e == null) return
+        revision++
+        if (e.packageName?.toString() == YP && e.text.any { PilotFrame.dangerous(it.toString()) }) {
+            stop(PilotStop.WORK)
+            return
+        }
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            activeWindow()?.id != windowId) stop(PilotStop.WINDOW)
+    }
+
+    override fun onInterrupt() { if (job?.isActive == true) stop(PilotStop.SERVICE) }
 
     override fun onDestroy() {
         running.value = false
@@ -83,13 +90,21 @@ class AutoService : AccessibilityService() {
         super.onDestroy()
     }
 
-    /** Приложение в активном окне — спрашиваем Android напрямую, а не по последнему событию. */
-    private fun currentApp(): String? = runCatching {
-        windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.let { ws -> (ws.firstOrNull { it.isActive } ?: ws.firstOrNull { it.isFocused } ?: ws.firstOrNull()) }
-            ?.root?.packageName?.toString()
-    }.getOrNull() ?: rootInActiveWindow?.packageName?.toString()
+    private fun activeWindow() = runCatching {
+        val visible = windows
+        val active = visible.singleOrNull { it.isActive && it.isFocused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+        active?.takeUnless { app ->
+            visible.any { it.layer > app.layer && it.type != AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY &&
+                Rect().also(it::getBoundsInScreen).let { rect -> rect.height() > dp(80) } }
+        }
+    }.getOrNull()
 
-    private fun inYandexPro() = currentApp()?.startsWith(YP) ?: lastPackage.startsWith(YP)
+    private fun checkContext() {
+        val window = activeWindow()
+        run.check(SystemClock.elapsedRealtime(), Build.VERSION.SDK_INT, running.value,
+            shiftId != null && shiftId == Store.state.value.active?.id, window?.root?.packageName?.toString())
+        if (window?.id != windowId) halt(PilotStop.WINDOW)
+    }
 
     private fun wm() = getSystemService(WINDOW_SERVICE) as WindowManager
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -97,10 +112,6 @@ class AutoService : AccessibilityService() {
 
     // ---------- Кнопка ----------
 
-    /**
-     * Плашка поверх Яндекс Про: тёмная, с золотой рамкой и стрелкой — «РАССЧИТАТЬ РАБСТВО · Считать заказ».
-     * Стоит справа внизу над нижней панелью. Касание — автопилот, долгое нажатие — диагностика, перетаскивание — передвинуть.
-     */
     private fun showButton() {
         if (button != null) return
         val lp = WindowManager.LayoutParams(
@@ -115,13 +126,13 @@ class AutoService : AccessibilityService() {
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(context).apply { text = "РАССЧИТАТЬ РАБСТВО"; textSize = 14f; setTextColor(GOLD.toArgb()); setTypeface(typeface, android.graphics.Typeface.BOLD); letterSpacing = 0.04f })
-                addView(TextView(context).apply { text = "Считать заказ"; textSize = 12f; setTextColor(INK.toArgb()) }.also { subtitle = it })
+                addView(TextView(context).apply { text = "Готов"; textSize = 12f; setTextColor(INK.toArgb()) }.also { subtitle = it })
             })
         }
-        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false; var downAt = 0L
+        var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false; var stoppedOnDown = false
         v.setOnTouchListener { _, ev ->
             when (ev.action) {
-                MotionEvent.ACTION_DOWN -> { downX = ev.rawX; downY = ev.rawY; startX = lp.x; startY = lp.y; moved = false; downAt = SystemClock.uptimeMillis(); true }
+                MotionEvent.ACTION_DOWN -> { downX = ev.rawX; downY = ev.rawY; startX = lp.x; startY = lp.y; moved = false; stoppedOnDown = job?.isActive == true; if (stoppedOnDown) stop(PilotStop.USER); true }
                 MotionEvent.ACTION_MOVE -> {
                     val dx = ev.rawX - downX; val dy = ev.rawY - downY
                     if (abs(dx) + abs(dy) > dp(10)) moved = true
@@ -130,103 +141,60 @@ class AutoService : AccessibilityService() {
                     true
                 }
                 MotionEvent.ACTION_UP -> {
-                    if (!moved) { if (SystemClock.uptimeMillis() - downAt > 700) record() else autopilot() }
+                    if (!moved && !stoppedOnDown && ev.eventTime - ev.downTime < android.view.ViewConfiguration.getLongPressTimeout()) autopilot()
                     true
                 }
                 else -> false
             }
         }
-        runCatching { wm().addView(v, lp); button = v; params = lp }.onFailure { toast("Не удалось показать кнопку: $it") }
+        runCatching { wm().addView(v, lp); button = v }.onFailure { toast("Не удалось показать кнопку: $it") }
     }
 
-    /** Во время работы кнопка остаётся видна («Считаю…»), но пропускает касания сквозь себя — к Яндекс Про. */
-    private fun busy(on: Boolean) {
-        val v = button ?: return; val lp = params ?: return
-        lp.flags = if (on) lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE else lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
-        v.alpha = if (on) 0.55f else 1f
-        subtitle?.text = if (on) "Считаю…" else "Считать заказ"
-        runCatching { wm().updateViewLayout(v, lp) }
+    private fun result(code: PilotStop) {
+        getSharedPreferences("pilot_status", MODE_PRIVATE).edit().putString("last", code.name).apply()
+        subtitle?.text = when (code) {
+            PilotStop.DONE -> "Успешно завершено"
+            PilotStop.ERROR -> "Ошибка"
+            else -> "Остановлено"
+        }
+        toast(code.reason)
     }
-
-    // ---------- Автопилот ----------
 
     private fun autopilot() {
-        if (job?.isActive == true) return
-        if (!inYandexPro()) { toast("Откройте Яндекс Про на главном экране и нажмите ещё раз (сейчас на экране: ${currentApp() ?: lastPackage.ifEmpty { "неизвестно" }})"); return }
-        val shiftId = Store.state.value.active?.id ?: run { toast("Сначала начните смену в Рабстве Яндекса"); return }
+        if (job?.isCompleted == false || !run.begin(SystemClock.elapsedRealtime())) return
+        shiftId = Store.state.value.active?.id
+        windowId = activeWindow()?.id ?: -1
+        subtitle?.text = "Сбор · нажмите для остановки"
         job = scope.launch {
-            busy(true)
             try {
-                // Общий предел: что бы ни случилось, через 60 секунд автопилот остановится и кнопка вернётся.
-                withTimeoutOrNull(60_000) { pilot(shiftId); true } ?: toast("Автопилот остановлен: не уложился в 60 секунд", long = true)
-            } catch (e: Stop) {
-                toast("Автопилот остановлен: ${e.message}", long = true)
-                // Что было распознано на последнем экране — в Telegram, чтобы разобраться без догадок.
-                Telegram.sendFile("autopilot-${clock(System.currentTimeMillis()).replace(':', '-')}.txt", "Остановка: ${e.message}\n\n${Store.lastOcr.value}")
+                checkContext()
+                withTimeoutOrNull(60_000) { pilot(shiftId!!); true } ?: halt(PilotStop.TIME)
+                result(PilotStop.DONE)
+            } catch (e: Halt) {
+                result(e.causeCode)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                toast("Автопилот: ошибка — $e", long = true)
-            } finally {
-                // Возврат на главный экран — всегда, даже после остановки или ошибки (но не если ушли из Яндекс Про).
-                runCatching { withTimeoutOrNull(10_000) { goHome() } }
-                busy(false)
-            }
+                result(PilotStop.ERROR)
+            } finally { run.end() }
         }
     }
 
     private suspend fun pilot(shiftId: Long) {
-        // 1. Главный экран: внизу должна быть панель «Заказы … Профиль». Иначе (идёт заказ, открыт другой экран) — стоп.
-        var (lines, w, h) = look()
-        val nav = navBar(lines, w, h) ?: throw Stop("не вижу нижнюю панель Яндекс Про — откройте главный экран")
-        tap(nav.last().cx, nav.last().cy)                                   // «Профиль» — крайняя справа
-        delay(1100)
-
-        // 2. Профиль. «История заказов» — в середине меню. Если её не видно сразу: два быстрых движения в самое начало
-        //    (Яндекс Про помнит прокрутку), три быстрых шага вниз без снимков, потом поиск с подсказкой направления.
-        var item: OcrLine? = look().let { s -> lines = s.lines; w = s.w; h = s.h; historyItem(lines, h) }
-        if (item == null) {
-            repeat(2) { swipe(w * 0.5f, h * 0.25f, h * 0.85f, ms = 250); delay(120) }
-            repeat(3) { swipe(w * 0.5f, h * 0.70f, h * 0.45f, ms = 300); delay(120) }
-            for (i in 0 until 8) {
-                delay(250)
-                val s = look(); lines = s.lines; w = s.w; h = s.h
-                item = historyItem(lines, h)
-                if (item != null) break
-                // Проскочили (видны «Гараж», «Заправки»…) — шаг назад, иначе — вниз.
-                if (historyDirection(lines, h) < 0) swipe(w * 0.5f, h * 0.45f, h * 0.65f, ms = 350)
-                else swipe(w * 0.5f, h * 0.70f, h * 0.45f, ms = 350)
-            }
-        }
-        val hist = steady(item ?: throw Stop("не нашёл «Историю заказов» в профиле")) { historyItem(it.lines, it.h) }
-        tap(hist.cx, hist.cy)
-        delay(1800)
-
-        // 3. История: самый верхний «Завершён».
-        val list = look()
-        if (!looksLikeHistory(list.lines, list.w)) throw Stop("не похоже на историю заказов")
-        val done = steady(firstCompleted(list.lines, list.w, list.h) ?: throw Stop("в истории не видно завершённых заказов")) { firstCompleted(it.lines, it.w, it.h) }
-        tap(list.w * 0.5f, done.cy.toFloat())
-        delay(2000)
-
-        // 4. Карточка. Пока «Расчёт стоимости» свёрнут, снимаем его пятью суммами (это проверено контрольной суммой).
-        //    После этого раскрываем все свёрнутые блоки сверху вниз и собираем всё, что видно: суммы, проценты, спрос, баллы.
-        //    Как только раскрыто время поездки и виден пробег — заканчиваем: ниже нужного нет.
+        var frame = look()
+        frame = act(frame, PilotScreen.HOME, PilotScreen.PROFILE) { it.label("Профиль") }
+        frame = act(frame, PilotScreen.PROFILE, PilotScreen.HISTORY) { it.label("История заказов") }
+        frame = act(frame, PilotScreen.HISTORY, PilotScreen.CARD) { it.completed() }
         var time: String? = null; var cost: Parsed? = null; var details: Parsed? = null; var tips = 0L
         var scan = CardScan()
         var column = emptyList<Long>()                 // столбец сумм, склеенный из окончательных снимков
         var stages: Timeline? = null                   // раскрытая «Длительность поездки»
-        val text = LinkedHashSet<String>()
         val opened = HashSet<String>()
-        var prev = ""
-        var beforeTap: List<String>? = null
+        var scrolls = 0
         var pastMeters = false
-        for (i in 0 until 30) {
-            val s = look(leftHalf = true)                                       // карточка — левая половина, справа карта: читаем только её
-            val left = s.lines.sortedBy { it.cy }
-            // Защита: если прошлое нажатие увело с карточки (попали не в стрелку раскрытия), вернуться назад.
-            val was = beforeTap
-            beforeTap = null
-            if (was != null && was.count { t -> left.any { it.text == t } } < maxOf(2, was.size / 6)) { performGlobalAction(GLOBAL_ACTION_BACK); delay(700); continue }
+        while (true) {
+            val s = frame
+            val left = s.left
             val costBefore = cost
             if (time == null && cost == null) time = cardTime(left)
             val p = parse(left.map { it.text })
@@ -241,6 +209,7 @@ class AutoService : AccessibilityService() {
             val d = p.details
             if (d != null) {
                 val o = details?.details
+                if (o != null && o.number != d.number) halt(PilotStop.MOVED)
                 details = Parsed(null, if (o == null) d else o.copy(tariff = o.tariff ?: d.tariff, meters = o.meters ?: d.meters, durationSec = o.durationSec ?: d.durationSec, payment = o.payment ?: d.payment))
             }
             // Баллы: лояльность — строка выше «Расчёта стоимости» (у «Ваш доход»); узнаём по месту, подпись OCR читает ненадёжно.
@@ -248,16 +217,17 @@ class AutoService : AccessibilityService() {
             val sc = scanCard(left, s.h)
             scan += sc.copy(priority = null, loyalty = if (costBefore == null) sc.priority ?: sc.loyalty else null)
             if (stages == null) stages = timeline(left, s.w)
-            left.forEach { text += it.text }
             // Раскрываем только после того, как сумма снята: раскрытый расчёт уже не сходится пятью числами подряд.
             val collapsed = collapsedRows(left, s.w, s.h)
             if (cost != null) {
-                // Все видимые свёрнутые блоки за один заход, снизу вверх: раскрытие нижнего не сдвигает верхние.
-                val rows = collapsed.filter { rowKey(it, left) !in opened }.sortedByDescending { it.cy }
-                if (rows.isNotEmpty()) {
-                    beforeTap = left.map { it.text }
-                    for (row in rows) { opened += rowKey(row, left); tap(row.cx, row.cy); delay(120) }
-                    delay(500)                                                    // дать блокам развернуться: иначе на снимок попадёт середина анимации
+                val row = collapsed.lastOrNull { rowKey(it, left) !in opened }
+                if (row != null) {
+                    if (opened.size >= 12) halt(PilotStop.LIMIT)
+                    val key = rowKey(row, left)
+                    opened += key
+                    frame = act(frame, PilotScreen.CARD, PilotScreen.CARD) { f ->
+                        collapsedRows(f.left, f.w, f.h).singleOrNull { rowKey(it, f.left) == key }
+                    }
                     continue
                 }
             }
@@ -273,49 +243,24 @@ class AutoService : AccessibilityService() {
                 if (details?.details?.payment != null || pastMeters) break
                 pastMeters = true
             }
-            val sig = left.joinToString("|") { it.text }
-            if (sig == prev) break                                              // дальше не листается — низ карточки
-            prev = sig
-            // Карточка — шторка снизу, над ней карта: палец ставим низко, в саму шторку, иначе двигается карта.
-            // Пока свёрнутый расчёт виден не целиком — шаг маленький, чтобы все пять сумм попали на один снимок; иначе крупный.
-            val small = cost == null && collapsed.isNotEmpty()
-            swipe(s.w * 0.25f, s.h * 0.86f, s.h * (if (small) 0.68f else 0.50f), ms = if (small) 300 else 380)
-            delay(180)
+            if (++scrolls > 8) halt(PilotStop.LIMIT)
+            frame = act(frame, PilotScreen.CARD, PilotScreen.CARD, scroll = true) { it.cardAnchor() }
         }
-        val raw = text.joinToString("\n")
-
-        // 5. Сохранить. Возврат на главный экран делает autopilot() в любом случае.
-        if (cost == null) throw Stop("не разобрал «Расчёт стоимости» — суммы не сошлись ни на одном снимке")
-        if (details == null) throw Stop("не нашёл «Детали заказа»")
-        save(shiftId, cost, details, tips, time, scan, raw, column, stages)
-    }
-
-    /**
-     * Назад до главного экрана Яндекс Про: «назад», пока не появится нижняя панель, затем вкладка «Заказы».
-     * Не больше 4 шагов; если на экране уже не Яндекс Про — ничего не делает.
-     */
-    private suspend fun goHome() {
-        repeat(4) {
-            if (!inYandexPro()) return
-            val s = look()
-            val nav = navBar(s.lines, s.w, s.h)
-            if (nav != null) { tap(nav.first().cx, nav.first().cy); return }
-            performGlobalAction(GLOBAL_ACTION_BACK)
-            delay(500)
-        }
+        checkContext()
+        save(shiftId, cost ?: halt(PilotStop.READ), details ?: halt(PilotStop.READ), tips, time, scan, column, stages)
     }
 
     /**
      * Те же шаги, что у скриншотов: сумма, потом детали. Затем время из карточки и детали из раскрытых блоков.
      * Если заказ уже был записан (скриншотами или прошлым запуском) — только дополняет его деталями.
      */
-    private fun save(activeId: Long, cost: Parsed, details: Parsed, tipsFound: Long, time: String?, scan: CardScan, raw: String, column: List<Long>, stages: Timeline?) {
+    private fun save(activeId: Long, cost: Parsed, details: Parsed, tipsFound: Long, time: String?, scan: CardScan, column: List<Long>, stages: Timeline?) {
         val now = System.currentTimeMillis()
         val ts = stages?.epochs(now)
         // Заказ идёт в ту смену, во время которой он выполнен (по «Выполнено» из карточки), а не обязательно в текущую.
         val shiftId = ts?.get("done")?.let { done ->
             Store.state.value.shifts.lastOrNull { done >= it.start - 15 * 60_000 && done <= (it.end ?: now) + 5 * 60_000 }?.id
-                ?: run { toast("Заказ выполнен ${date(done)} в ${clock(done)} — в это время смены не было, не записан", long = true); return }
+                ?: halt(PilotStop.SHIFT)
         } ?: activeId
         var before: ShiftStats? = null
         var done: Order? = null
@@ -336,7 +281,8 @@ class AutoService : AccessibilityService() {
         )
         fun Order.enrich() = copy(
             surge = x.surge ?: surge, commissionPct = x.commissionPct ?: commissionPct, commissionBasePct = x.commissionBasePct ?: commissionBasePct,
-            modeFee = x.modeFee ?: modeFee, vat = x.vat ?: vat, loyaltyPts = x.loyaltyPts ?: loyaltyPts, card = raw,
+            modeFee = x.modeFee ?: modeFee, vat = x.vat ?: vat, loyaltyPts = x.loyaltyPts ?: loyaltyPts,
+            card = card ?: "Карточка распознана без сохранения текста экрана",
             tips = if (tipsFound > 0) tipsFound else this.tips,
         ).let { o ->
             // Этапы из карточки — самое точное время заказа: «Выполнено» становится временем завершения.
@@ -360,7 +306,7 @@ class AutoService : AccessibilityService() {
                 Store.saveOrder(fixed.enrich())
                 toast("Заказ уже был записан — " + (if (known.edited) "дополнен" else "исправлен и дополнен") + ": $found", long = true)
             }
-            else toast("Заказ не собрался — проверьте вкладку «Заказы»", long = true)
+            else halt(PilotStop.READ)
             return
         }
         // Время из карточки — начало заказа; конец ≈ начало + поездка. Точнее, чем момент нажатия кнопки.
@@ -368,7 +314,7 @@ class AutoService : AccessibilityService() {
         val o = (if (start != null && o0.durationSec != null) o0.copy(endAt = start + o0.durationSec * 1000L, timeSource = TimeSource.CARD) else o0).enrich()
         Store.saveOrder(o)
         val s = Store.state.value
-        val shift = s.shifts.firstOrNull { it.id == shiftId } ?: return
+        val shift = s.shifts.firstOrNull { it.id == shiftId } ?: halt(PilotStop.SHIFT)
         val st = s.stats(shift, now)
         toast("Заказ ${st.orders}: ${rub(o.payout)} · чистыми ${rub(st.net)} · $found", long = true)
         if (o.endAt != null) Telegram.send(s.orderReport(shift, o, now, before))
@@ -380,22 +326,23 @@ class AutoService : AccessibilityService() {
 
     // ---------- Глаза и руки ----------
 
-    private data class Look(val lines: List<OcrLine>, val w: Int, val h: Int)
-
-    /** Снимок экрана и распознавание. Заодно проверяет, что мы всё ещё в Яндекс Про. */
-    /** [leftHalf] — распознавать только левую половину (карточка заказа): вдвое быстрее. Координаты остаются экранными. */
-    private suspend fun look(leftHalf: Boolean = false): Look {
-        if (!inYandexPro()) throw Stop("на экране уже не Яндекс Про (${currentApp()})")
-        val b = screenshot() ?: throw Stop("не удалось сделать снимок экрана")
-        val part = if (leftHalf) Bitmap.createBitmap(b, 0, 0, b.width / 2, b.height) else b
+    private suspend fun look(): PilotFrame {
+        checkContext()
+        val version = revision
+        val started = SystemClock.elapsedRealtime()
+        val b = screenshot() ?: halt(PilotStop.READ)
         try {
-            // Наша кнопка видна на снимке («Считать заказ» — тоже «заказ»): всё, что в её области, отбрасываем.
-            val own = button?.takeIf { it.isShown }?.let { v -> IntArray(2).also { v.getLocationOnScreen(it) }.let { Rect(it[0] - 8, it[1] - 8, it[0] + v.width + 8, it[1] + v.height + 8) } }
-            val lines = ocr(part).filter { own == null || !own.contains(it.cx, it.cy) }
-            Store.lastOcr.value = "автопилот ${clock(System.currentTimeMillis())}, экран ${b.width}×${b.height}\n" +
-                lines.sortedBy { it.cy }.joinToString("\n") { "${it.text}   [${it.cx},${it.cy}]" }
-            return Look(lines, b.width, b.height)
-        } finally { if (part !== b) part.recycle(); b.recycle() }
+            checkContext()
+            val own = button?.let { v ->
+                val xy = IntArray(2)
+                v.getLocationOnScreen(xy)
+                Rect(xy[0], xy[1], xy[0]+v.width, xy[1]+v.height)
+            }
+            val lines = ocr(b).filter { own?.contains(it.cx, it.cy) != true }
+            checkContext()
+            if (version != revision || SystemClock.elapsedRealtime() - started > 2000) halt(PilotStop.MOVED)
+            return PilotFrame(lines, b.width, b.height)
+        } finally { b.recycle() }
     }
 
     /** Снимок экрана; Android не даёт снимать чаще ~3 раз в секунду — при отказе одна повторная попытка. */
@@ -405,13 +352,15 @@ class AutoService : AccessibilityService() {
     }
 
     private suspend fun shot(): Bitmap? = withTimeoutOrNull(3_000) {
+        if (Build.VERSION.SDK_INT < 30) halt(PilotStop.API)
+        checkContext()
         suspendCancellableCoroutine { c ->
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                 override fun onSuccess(r: ScreenshotResult) {
-                    val hb = r.hardwareBuffer
-                    val bmp = Bitmap.wrapHardwareBuffer(hb, r.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false)
-                    hb.close()
-                    c.resume(bmp)
+                    val bmp = r.hardwareBuffer.use { hb ->
+                        if (c.isActive) Bitmap.wrapHardwareBuffer(hb, r.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false) else null
+                    }
+                    if (c.isActive) c.resume(bmp) else bmp?.recycle()
                 }
                 override fun onFailure(code: Int) = c.resume(null)
             })
@@ -428,29 +377,30 @@ class AutoService : AccessibilityService() {
             .addOnFailureListener { c.resume(emptyList()) }
     }
 
-    private suspend fun tap(x: Number, y: Number) = gesture(Path().apply { moveTo(x.toFloat(), y.toFloat()) }, 60)
-
-    /**
-     * Провести пальцем от y=[from] до y=[to]. [slow] — медленно, без разгона: список останавливается сразу,
-     * а не едет по инерции (первое касание по едущему списку его только останавливает, нажатие теряется).
-     */
-    private suspend fun swipe(x: Float, from: Float, to: Float, slow: Boolean = false, ms: Long = if (slow) 1100 else 350) =
-        gesture(Path().apply { moveTo(x, from); lineTo(x, to) }, ms)
-
-    /** Ждёт, пока найденная строка перестанет двигаться (два снимка подряд на одном месте), и возвращает её. */
-    private suspend fun steady(first: OcrLine, find: (Look) -> OcrLine?): OcrLine {
-        var cur = first
-        repeat(4) {
-            delay(250)
-            val next = find(look()) ?: return cur
-            if (abs(next.cy - cur.cy) <= 12) return next
-            cur = next
-        }
-        return cur
+    private suspend fun act(before: PilotFrame, from: PilotScreen, to: PilotScreen,
+                            scroll: Boolean = false, target: (PilotFrame) -> OcrLine?): PilotFrame {
+        val fresh = look()
+        val row = before.verifiedTarget(fresh, from, target)
+        val x = row.cx.toFloat()
+        val y = row.cy.toFloat()
+        val end = if (scroll) y - fresh.h * 0.18f else y
+        if (end < fresh.h * 0.08f || x !in 0f..fresh.w.toFloat() || y >= fresh.h) halt(PilotStop.SCREEN)
+        val corridor = Rect(row.cx, end.toInt(), row.cx + 1, row.cy + 1)
+        val active = activeWindow() ?: halt(PilotStop.WINDOW)
+        if (windows.any { w -> w.layer > active.layer &&
+                Rect.intersects(corridor, Rect().also(w::getBoundsInScreen)) }) halt(PilotStop.WINDOW)
+        val path = Path().apply { moveTo(x, y); if (scroll) lineTo(x, end) }
+        checkContext()
+        if (!gesture(path, if (scroll) 300 else 60)) halt(PilotStop.MOVED)
+        delay(400)
+        val after = look()
+        after.requireScreen(to)
+        if (after == fresh) halt(PilotStop.STALLED)
+        return after
     }
 
     private suspend fun gesture(p: Path, ms: Long): Boolean {
-        if (!inYandexPro()) throw Stop("на экране уже не Яндекс Про (${currentApp()})")
+        checkContext()
         return withTimeoutOrNull(ms + 3_000) { suspendCancellableCoroutine { c ->
             val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, ms)).build()
             val ok = dispatchGesture(g, object : GestureResultCallback() {
@@ -461,32 +411,4 @@ class AutoService : AccessibilityService() {
         } } ?: false
     }
 
-    // ---------- Диагностика (долгое нажатие) ----------
-
-    private fun record() {
-        val roots = runCatching { windows.filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }.mapNotNull { it.root } }
-            .getOrDefault(emptyList()).ifEmpty { listOfNotNull(rootInActiveWindow) }
-        shots++
-        val text = buildString {
-            appendLine("# Рабство Яндекса · структура экрана №$shots · ${dateIso(System.currentTimeMillis())} · последнее окно: $lastPackage")
-            for (r in roots) { appendLine("## окно ${r.packageName}"); dump(r, 0, this) }
-            appendLine("## последнее распознавание")
-            appendLine(Store.lastOcr.value)
-        }
-        Telegram.sendFile("screen-$shots.txt", text)
-        toast("Экран №$shots записан и отправлен в Telegram")
-    }
-
-    private fun dump(n: AccessibilityNodeInfo, depth: Int, out: StringBuilder) {
-        if (depth > 80) return
-        val b = Rect().also { n.getBoundsInScreen(it) }
-        out.append("  ".repeat(depth)).append(n.className?.toString()?.substringAfterLast('.') ?: "?")
-        n.viewIdResourceName?.let { out.append(" id=").append(it.substringAfter(":id/")) }
-        n.text?.takeIf { it.isNotBlank() }?.let { out.append(" text=\"").append(it.toString().replace("\n", "⏎")).append('"') }
-        out.append(" [${b.left},${b.top}][${b.right},${b.bottom}]")
-        if (n.isClickable) out.append(" click")
-        if (n.isScrollable) out.append(" scroll")
-        out.append('\n')
-        for (i in 0 until n.childCount) n.getChild(i)?.let { dump(it, depth + 1, out) }
-    }
 }

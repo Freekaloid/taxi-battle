@@ -1,0 +1,79 @@
+package taxi.battle
+
+internal enum class PilotStop(val reason: String) {
+    API("Требуется Android 11 или новее"), SERVICE("Служба недоступна"),
+    SHIFT("Требуется активная смена учёта"), WINDOW("Изменилось активное окно"),
+    WORK("Обнаружены признаки работы на линии"), SCREEN("Экран или элемент не подтверждён"),
+    MOVED("Изменился экран или положение элемента"), TIME("Истекло время операции"),
+    USER("Остановлено пользователем"), LIMIT("Достигнут предел действий"),
+    STALLED("Нет прогресса"), READ("Не удалось прочитать карточку"),
+    ERROR("Ошибка службы"), DONE("Сбор завершён");
+
+    // В хранилище и Telegram допускаются только известные коды, без внешнего текста.
+    companion object {
+        fun diagnostic(code: String?) = entries.find { it.name == code }?.let { "Помощник Яндекс Про · ${it.reason}" }
+    }
+}
+
+internal class Halt(val causeCode: PilotStop) : Exception()
+internal fun halt(code: PilotStop): Nothing = throw Halt(code)
+
+internal class PilotRun {
+    private var deadline: Long? = null
+    fun begin(now: Long): Boolean {
+        if (deadline != null) return false
+        deadline = now + 60_000
+        return true
+    }
+    fun end() { deadline = null }
+    fun check(now: Long, api: Int, connected: Boolean, sameShift: Boolean, packageName: String?) {
+        val until = deadline ?: halt(PilotStop.USER)
+        if (api < 30) halt(PilotStop.API)
+        if (!connected) halt(PilotStop.SERVICE)
+        if (!sameShift) halt(PilotStop.SHIFT)
+        if (packageName != "ru.yandex.taximeter") halt(PilotStop.WINDOW)
+        if (now >= until) halt(PilotStop.TIME)
+    }
+}
+
+internal enum class PilotScreen { HOME, PROFILE, HISTORY, CARD }
+internal data class PilotFrame(val lines: List<OcrLine>, val w: Int, val h: Int) {
+    val left = lines.filter { it.right <= w / 2 }.sortedBy { it.cy }
+    fun label(value: String) = lines.singleOrNull { it.norm == norm(value) }
+    fun completed() = lines.filter { it.cx > w / 2 && it.cy > h * .15 && it.norm == norm("Завершён") }.minByOrNull { it.cy }
+    fun cardAnchor() = left.lastOrNull { it.norm in cardLabels }
+    fun requireScreen(screen: PilotScreen) {
+        if (lines.any { dangerous(it.text) }) halt(PilotStop.WORK)
+        val ok = when (screen) {
+            PilotScreen.HOME -> navBar(lines,w,h)?.lastOrNull()?.norm == norm("Профиль") &&
+                listOf("Выйти на линию","Вы находитесь вне линии","Вы не на линии").any { label(it) != null }
+            PilotScreen.PROFILE -> label("История заказов") != null && label("Профиль") != null
+            PilotScreen.HISTORY -> looksLikeHistory(lines,w) && label("История заказов") != null && completed() != null
+            PilotScreen.CARD -> cardAnchor() != null && w > h && !looksLikeHistory(lines,w) &&
+                (cardTime(left) != null || parseDetails(left.map { it.text }) != null ||
+                    left.count { it.norm in cardLabels } >= 2 || timeline(left,w) != null ||
+                    collapsedCost(left,w,h) != null)
+        }
+        if (!ok) halt(PilotStop.SCREEN)
+    }
+
+    fun verifiedTarget(fresh: PilotFrame, screen: PilotScreen, target: (PilotFrame) -> OcrLine?): OcrLine {
+        requireScreen(screen)
+        fresh.requireScreen(screen)
+        val a = target(this) ?: halt(PilotStop.SCREEN)
+        val b = target(fresh) ?: halt(PilotStop.SCREEN)
+        if (this != fresh || a != b) halt(PilotStop.MOVED)
+        return b
+    }
+
+    companion object {
+        fun dangerous(text: String): Boolean {
+            val value = norm(text)
+            return danger.any { it in value }
+        }
+
+        private val cardLabels = listOf("Расчёт стоимости","Детали заказа","Длительность поездки","Ваш доход").map(::norm)
+        private val danger = listOf("Входящий заказ","Новый заказ","Принять","Отклонить","Пропустить","На месте подачи",
+            "Завершить поездку","Начать поездку","Отменить заказ","До подачи","За пассажиром","Я на месте","Ожидание пассажира","Клиент выходит","В пути с пассажиром","Вы на линии","Уйти с линии").map(::norm)
+    }
+}

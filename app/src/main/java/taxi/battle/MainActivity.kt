@@ -835,10 +835,18 @@ private fun SettingsTab(s: State) {
                     ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }
-            Note("После заказа откройте главный экран Яндекс Про и коснитесь «Рассчитать рабство»: кнопка сама откроет Профиль → История заказов → " +
-                "последний завершённый, раскроет все блоки, снимет суммы, спрос, комиссию, НДС и этапы поездки и вернёт на главный экран. " +
-                "Нужна идущая смена. Если на экране что-то не то, автопилот останавливается и ничего не нажимает. " +
-                "Долгое нажатие на кнопку — отправить диагностику в Telegram. Кнопку можно перетащить пальцем.")
+            Note("Требуется Android 11 или новее. Для испытания остановитесь и выйдите с линии в Яндекс Про. Оставьте смену учёта открытой. На главном экране нажмите плавающую кнопку. Повторное нажатие останавливает сбор. После остановки или завершения вернитесь вручную.")
+            var preview by remember { mutableStateOf<String?>(null) }
+            Secondary("Проверить диагностику помощника") {
+                preview = PilotStop.diagnostic(ctx.getSharedPreferences("pilot_status", android.content.Context.MODE_PRIVATE).getString("last", null))
+                if (preview == null) msg = "Нет сохранённого результата помощника."
+            }
+            preview?.let { diagnostic ->
+                AlertDialog(onDismissRequest = { preview = null }, title = { Text("Диагностика помощника") },
+                    text = { Text(diagnostic) },
+                    confirmButton = { TextButton({ Telegram.send(diagnostic); preview = null }) { Text("Отправить в Telegram") } },
+                    dismissButton = { TextButton({ preview = null }) { Text("Закрыть") } })
+            }
             Note("Включение: «Включить в настройках Android» → «Установленные» (или «Скачанные») приложения → «Рабство Яндекса — помощник». " +
                 "Если переключатель серый: «Настройки → Приложения → Рабство Яндекса → ⋮ → Разрешить ограниченные настройки».")
             Heading("Последний скриншот", Modifier.padding(top = 10.dp))
