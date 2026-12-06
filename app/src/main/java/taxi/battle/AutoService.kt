@@ -50,6 +50,7 @@ class AutoService : AccessibilityService() {
     private var lastOverlayActivity = 0L
     private val measuredSizes = mutableMapOf<ButtonState, ButtonSize>()
     private var buttonState = ButtonState.READY
+    private val russian = RussianLabels()
     private var button: View? = null
     private var subtitle: TextView? = null
     private var job: Job? = null
@@ -269,6 +270,7 @@ class AutoService : AccessibilityService() {
                 result(PilotStop.ERROR)
             } finally {
                 run.end()
+                russian.close()
                 trace?.let { getSharedPreferences("pilot_trace", MODE_PRIVATE).edit().putString("last", it.render()).apply() }
                 trace = null
                 overlayBefore = null
@@ -306,6 +308,7 @@ class AutoService : AccessibilityService() {
         catch (_: Exception) { false }
         trace?.add(event(TraceCode.OCR_WARMUP_END).copy(durationMs = now() - warmStart))
         if (!ok) halt(PilotStop.OCR_INIT)
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { russian.prepare(this@AutoService) }
         checkContext()
         label(ButtonState.COLLECTING)
         val view = button ?: halt(PilotStop.SERVICE)
@@ -499,13 +502,36 @@ class AutoService : AccessibilityService() {
             val recognized = try { ocr(b) } finally { ocrMs = now() - ocrStart; duringOcr = false }
             val lines = recognized.filter { own?.contains(it.cx, it.cy) != true }
             checkContext()
+            if (lines.any { PilotFrame.dangerous(it.text) }) halt(PilotStop.WORK)
+            val nodes = navigationNodes(rootInActiveWindow, windowId)
+            val active = activeWindow() ?: halt(PilotStop.WINDOW)
+            if (active.id != windowId) halt(PilotStop.WINDOW)
+            val covers = windows.filter { it.layer > active.layer }.map {
+                val r = Rect().also(it::getBoundsInScreen)
+                Bounds(r.left,r.top,r.right,r.bottom)
+            }
+            val elements = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                NavLabel.entries.map { key ->
+                    resolveElement(key,nodes,windowId,recognized,lines,covers) { row -> russian.read(b,row.bounds()) }
+                }
+            }
+            val corrected = lines.map { row ->
+                elements.singleOrNull { it.evidence == Evidence.BOTH && it.row?.bounds() == row.bounds() }?.row ?: row
+            }
+            for (el in elements) {
+                trace?.add(event(TraceCode.NAV_ELEMENT).copy(navLabel=el.label,evidence=el.evidence,
+                    bounds=el.row?.bounds(),countBefore=el.rawHits,countAfter=el.keptHits))
+                for (n in el.nodes) trace?.add(event(TraceCode.NAV_NODE).copy(navLabel=el.label,evidence=el.evidence,node=n))
+            }
+            checkContext()
             val end = now()
             lineCount = lines.size
             checked = LookMetrics(started, end, screenshotEnd?.let { it-started-(capture.copyMs ?: 0) },
                 capture.copyMs, ocrMs, version, revision, sources)
             failures = checked.failures()
             if (failures.isNotEmpty()) halt(PilotStop.MOVED)
-            return PilotFrame(lines, b.width, b.height)
+            if (elements.any { it.blocksGesture }) halt(PilotStop.SCREEN)
+            return PilotFrame(corrected, b.width, b.height, lines, elements)
         } finally {
             lookSources = null
             val metrics = checked ?: LookMetrics(started, now(), screenshotEnd?.let { it-started-(capture.copyMs ?: 0) },

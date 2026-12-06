@@ -39,13 +39,15 @@ internal class PilotRun {
 }
 
 internal enum class PilotScreen { HOME, PROFILE, HISTORY, CARD }
-internal data class PilotFrame(val lines: List<OcrLine>, val w: Int, val h: Int) {
+internal data class PilotFrame(val lines: List<OcrLine>, val w: Int, val h: Int,
+    val original: List<OcrLine> = lines, val elements: List<Element> = emptyList()) {
     val left = lines.filter { it.right <= w / 2 }.sortedBy { it.cy }
     fun label(value: String) = lines.singleOrNull { it.norm == norm(value) }
     fun completed() = lines.filter { it.cx > w / 2 && it.cy > h * .15 && it.norm == norm("Завершён") }.minByOrNull { it.cy }
     fun cardAnchor() = left.lastOrNull { it.norm in cardLabels }
     fun requireScreen(screen: PilotScreen) {
-        if (lines.any { dangerous(it.text) }) halt(PilotStop.WORK)
+        if (lines.any { dangerous(it.text) } || (original !== lines && original.any { dangerous(it.text) })) halt(PilotStop.WORK)
+        if (elements.any { it.blocksGesture }) halt(PilotStop.SCREEN)
         val ok = when (screen) {
             PilotScreen.HOME -> navBar(lines,w,h)?.lastOrNull()?.norm == norm("Профиль") &&
                 listOf("Выйти на линию","Вы находитесь вне линии","Вы не на линии").any { label(it) != null }

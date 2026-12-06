@@ -13,7 +13,7 @@ internal fun sourceOf(pkg: CharSequence?, own: String): Source = when (pkg?.toSt
 }
 
 internal enum class TraceCode {
-    OVERLAY_MEASURED, PREPARE_START, OCR_WARMUP_START, OCR_CLIENT_READY, OCR_WARMUP_END, OVERLAY_STABLE, PREPARE_END, CONTEXT_RECHECK, PROTECTED_CAPTURE_START,
+    NAV_ELEMENT, NAV_NODE, NAV_EVIDENCE_CHANGED, OVERLAY_MEASURED, PREPARE_START, OCR_WARMUP_START, OCR_CLIENT_READY, OCR_WARMUP_END, OVERLAY_STABLE, PREPARE_END, CONTEXT_RECHECK, PROTECTED_CAPTURE_START,
     START, END, ACCESSIBILITY, OVERLAY_BEFORE, LABEL_UPDATED, OVERLAY_LAYOUT, LOOK,
     REVISION_CHANGED, FRAME_STALE, FRAME_SIZE_CHANGED, LINE_ORDER_CHANGED, LINE_COUNT_CHANGED,
     TARGET_TEXT_CHANGED, TARGET_BOUNDS_CHANGED, OTHER_TEXT_CHANGED, OTHER_BOUNDS_CHANGED,
@@ -52,6 +52,7 @@ internal data class TraceEvent(val code: TraceCode, val time: Long, val phase: P
     val source: Source? = null, val eventType: Int? = null, val eventUptime: Long? = null,
     val ownOverlay: Boolean? = null, val revision: Long? = null, val duringOcr: Boolean? = null, val bounds: Bounds? = null,
     val delta: Bounds? = null, val countBefore: Int? = null, val countAfter: Int? = null,
+    val navLabel: NavLabel? = null, val evidence: Evidence? = null, val node: NavNode? = null,
     val buttonState: ButtonState? = null, val durationMs: Long? = null, val sent: Boolean? = null, val callback: Callback? = null) {
     fun render() = buildString {
         append("$time мс · $phase/$target · $code")
@@ -63,6 +64,8 @@ internal data class TraceEvent(val code: TraceCode, val time: Long, val phase: P
         source?.let { append(" · $it overlay=$ownOverlay тип=$eventType uptime=$eventUptime rev=${revision?.minus(1)}→$revision OCR=$duringOcr") }
         buttonState?.let { append(" · кнопка=$it") }
         durationMs?.let { append(" · длительность=$it мс") }
+        navLabel?.let { append(" · элемент=$it источник=$evidence") }
+        node?.let { append(" · узел=${it.bounds} виден=${it.visible} включён=${it.enabled} нажатие=${it.clickable} текст=${it.fromText} описание=${it.fromDescription} id=${it.hasId}") }
         bounds?.let { append(" · границы=$it размер=${it.right-it.left}×${it.bottom-it.top}") }
         delta?.let { append(" · Δpx=$it") }
         countBefore?.let { append(" · строк=$it→$countAfter") }
@@ -84,6 +87,7 @@ internal class PilotTrace {
 internal data class Difference(val code: TraceCode, val bounds: Bounds? = null, val delta: Bounds? = null,
     val side: FrameSide? = null, val observed: Observation? = null)
 internal fun frameDifferences(old: PilotFrame, fresh: PilotFrame, a: OcrLine, b: OcrLine) = buildList {
+    if (old.elements != fresh.elements || (old.original != fresh.original && old.lines == fresh.lines)) add(Difference(TraceCode.NAV_EVIDENCE_CHANGED))
     if (old.w != fresh.w || old.h != fresh.h) {
         val size = Bounds(0,0,fresh.w,fresh.h)
         add(Difference(TraceCode.FRAME_SIZE_CHANGED, size, size - Bounds(0,0,old.w,old.h)))
