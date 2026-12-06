@@ -14,7 +14,9 @@ import kotlin.math.max
 // ponytail: SQLite как хранилище документов (строка = JSON-объект с числовым id) вместо Room.
 // Запись построчная и транзакционная, схема меняется без миграций таблиц; всё состояние держится в памяти
 // (тысячи заказов в год). Переходить на Room с типизированными колонками — когда понадобятся выборки в SQL.
-object Store {
+object Store : OrderStore()
+
+open class OrderStore(private val databaseName: String = "taxi.db") {
     val state = MutableStateFlow(State())
     /** Текст последнего распознанного скриншота — для разбора ошибок распознавания. */
     val lastOcr = MutableStateFlow("")
@@ -25,7 +27,7 @@ object Store {
 
     @Synchronized fun init(ctx: Context) {
         if (db != null) return
-        val d = object : SQLiteOpenHelper(ctx.applicationContext, "taxi.db", null, 1) {
+        val d = object : SQLiteOpenHelper(ctx.applicationContext, databaseName, null, 1) {
             override fun onCreate(db: SQLiteDatabase) {
                 for (t in listOf("shifts", "orders", "entries", "loose")) db.execSQL("CREATE TABLE $t (id INTEGER PRIMARY KEY, json TEXT NOT NULL)")
                 db.execSQL("CREATE TABLE kv (k TEXT PRIMARY KEY, v TEXT NOT NULL)")
@@ -34,16 +36,13 @@ object Store {
             override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
         }.writableDatabase
         db = d
-        fun <T> rows(t: String, f: (JSONObject) -> T) = d.rawQuery("SELECT json FROM $t ORDER BY id", null).use { c ->
-            buildList { while (c.moveToNext()) add(f(JSONObject(c.getString(0)))) }
-        }
         val settings = d.rawQuery("SELECT v FROM kv WHERE k='settings'", null).use { if (it.moveToNext()) settings(JSONObject(it.getString(0))) else Settings() }
-        state.value = State(settings, rows("shifts", ::shift).sortedBy { it.start }, rows("orders", ::order), rows("entries", ::entry), rows("loose", ::loose))
+        state.value = State(settings, rows(d,"shifts", ::shift).sortedBy { it.start }, rows(d,"orders", ::order), rows(d,"entries", ::entry), rows(d,"loose", ::loose))
         seq.set(state.value.run { (shifts.map { it.id } + orders.map { it.id } + entries.map { it.id } + loose.map { it.id }).maxOrNull() ?: 0 })
 
         // Перенос истории из версии 0.1 (shifts.json). Файл не удаляется, а переименовывается.
         val legacy = File(ctx.applicationContext.filesDir, "shifts.json")
-        if (legacy.exists() && state.value.shifts.isEmpty()) runCatching {
+        if (databaseName == "taxi.db" && legacy.exists() && state.value.shifts.isEmpty()) runCatching {
             val a = JSONArray(legacy.readText())
             val old = List(a.length()) { i ->
                 val s = a.getJSONObject(i); val os = s.getJSONArray("orders")
@@ -57,6 +56,13 @@ object Store {
             legacy.renameTo(File(legacy.path + ".migrated"))
         }.onFailure { lastOcr.value = "Не удалось перенести старую историю: $it" }
     }
+
+    private fun <T> rows(db: SQLiteDatabase, table: String, decode: (JSONObject) -> T): List<T> =
+        db.rawQuery("SELECT json FROM $table ORDER BY id", null).use { cursor ->
+            buildList { while(cursor.moveToNext()) add(decode(JSONObject(cursor.getString(0)))) }
+        }
+
+    internal fun close() { db?.close(); db = null }
 
     /** Единственный путь изменения данных: считает новое состояние и построчно пишет разницу в одной транзакции. */
     @Synchronized fun mutate(f: (State) -> State): State {
@@ -85,6 +91,27 @@ object Store {
         } finally { d.endTransaction() }
         state.value = new
         return new
+    }
+
+    @Synchronized internal fun saveCollected(candidate: PilotAssessment, now: Long, date: java.time.LocalDate? = null): PilotStop {
+        val database = checkNotNull(db)
+        database.beginTransaction()
+        val decision: SaveDecision
+        val updated: State
+        try {
+            val current = state.value.copy(shifts = rows(database,"shifts",::shift).sortedBy { it.start },
+                orders = rows(database,"orders",::order), loose = rows(database,"loose",::loose))
+            decision = candidate.resolve(current,now,date)
+            val added = decision.order?.copy(id = newId())
+            updated = if (added == null) current else {
+                val row = ContentValues().apply { put("id",added.id); put("json",json(added).toString()) }
+                database.insertOrThrow("orders",null,row)
+                current.copy(orders = current.orders + added)
+            }
+            database.setTransactionSuccessful()
+        } finally { database.endTransaction() }
+        state.value = updated
+        return decision.code
     }
 
     // ---------- Очередь отправки в Telegram: переживает отсутствие сети и перезапуск ----------
@@ -130,16 +157,21 @@ object Store {
         .set("checked", o.checked).set("repaired", o.repaired).set("edited", o.edited).set("source", o.source)
         .set("surge", o.surge).set("commissionPct", o.commissionPct).set("commissionBasePct", o.commissionBasePct).set("modeFee", o.modeFee)
         .set("vat", o.vat).set("priorityPts", o.priorityPts).set("loyaltyPts", o.loyaltyPts).set("card", o.card)
-        .set("createdAt", o.createdAt).set("arrivedAt", o.arrivedAt).set("pickedAt", o.pickedAt).set("etaAt", o.etaAt)
+        .set("createdAt", o.createdAt).set("arrivedAt", o.arrivedAt).set("pickedAt", o.pickedAt).set("etaAt", o.etaAt).set("departedAt", o.departedAt)
+        .set("tax",o.tax).set("serviceCommission",o.serviceCommission).set("finalPayout",o.finalPayout)
+        .set("statedLoyaltySaving",o.statedLoyaltySaving)
+        .set("recognized", JSONObject().apply { for ((key,value) in o.recognized) set(key,value) })
 
     private fun order(j: JSONObject) = Order(
-        j.getLong("id"), j.getLong("shiftId"), j.getLong("fare"), j.getLong("service"), j.getLong("park"), j.getLong("other"), j.getLong("payout"), j.optLong("tips"),
+        j.getLong("id"), j.getLong("shiftId"), j.getLong("fare"), j.getLong("service"), j.getLong("park"), j.getLong("other"), j.getLong("payout"), j.optLongOrNull("tips"),
         j.optStringOrNull("number"), j.optStringOrNull("tariff"), j.optStringOrNull("payment"), j.optIntOrNull("durationSec"), j.optIntOrNull("meters"),
         j.optLongOrNull("endAt"), TimeSource.valueOf(j.optString("timeSource", "UNKNOWN")), j.optLongOrNull("shotAt"),
         j.optBoolean("checked", true), j.optBoolean("repaired"), j.optBoolean("edited"), j.optString("source", "screenshot"),
         j.optLongOrNull("surge"), j.optDoubleOrNull("commissionPct"), j.optDoubleOrNull("commissionBasePct"), j.optLongOrNull("modeFee"),
         j.optLongOrNull("vat"), j.optIntOrNull("priorityPts"), j.optIntOrNull("loyaltyPts"), j.optStringOrNull("card"),
-        j.optLongOrNull("createdAt"), j.optLongOrNull("arrivedAt"), j.optLongOrNull("pickedAt"), j.optLongOrNull("etaAt"),
+        j.optLongOrNull("createdAt"), j.optLongOrNull("arrivedAt"), j.optLongOrNull("pickedAt"), j.optLongOrNull("etaAt"), j.optLongOrNull("departedAt"),
+        j.optJSONObject("recognized")?.let { fields -> fields.keys().asSequence().associateWith { fields.optStringOrNull(it) } }.orEmpty(),
+        j.optLongOrNull("tax"),j.optLongOrNull("serviceCommission"),j.optLongOrNull("finalPayout"),j.optLongOrNull("statedLoyaltySaving"),
     )
 
     fun json(s: Shift): JSONObject = JSONObject().set("id", s.id).set("number", s.number).set("car", s.car).set("start", s.start).set("end", s.end)

@@ -331,7 +331,7 @@ private fun OrderCard(s: State, o: Order, g: Gaps, shift: Shift, open: (Dlg) -> 
             Metric("Яндекс" + share(o.service), "−" + rubK(o.service), Modifier.weight(1f), size = 19.sp)
             Metric("Парк" + share(o.park), "−" + rubK(o.park), Modifier.weight(1f), size = 19.sp)
             Metric("Другие" + share(o.other), "−" + rubK(o.other), Modifier.weight(1f), size = 19.sp)
-            Metric("Получено" + (if (o.tips > 0) " с чаевыми" else ""), rubK(o.income), Modifier.weight(1f), GOOD, size = 19.sp)
+            Metric("Получено" + (if (o.tips != null && o.tips > 0) " с чаевыми" else ""), rubK(o.income), Modifier.weight(1f), GOOD, size = 19.sp)
         }
         Row(Modifier.fillMaxWidth()) {
             Metric("₽ за км", v.perKm?.let { rubK(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
@@ -342,11 +342,11 @@ private fun OrderCard(s: State, o: Order, g: Gaps, shift: Shift, open: (Dlg) -> 
         }
         Note(listOfNotNull(
             o.number?.let { "№$it" }, o.tariff ?: "тариф не распознан", o.payment ?: "оплата не указана",
-            when (o.source) { "report" -> "из отчёта парка"; "manual" -> "введён вручную"; else -> "по скриншотам" },
+            when (o.source) { "report" -> "из отчёта парка"; "manual" -> "введён вручную"; "card" -> "собран помощником"; else -> "по скриншотам" },
             when (o.timeSource) { TimeSource.REPORT -> "время из отчёта парка"; TimeSource.SCREENSHOT -> "время по скриншоту"; TimeSource.MANUAL -> "время введено вручную"; TimeSource.UNKNOWN -> "время неизвестно"; TimeSource.CARD -> "время из карточки Яндекс Про" },
             if (o.edited) "исправлен вручную" else null,
         ).joinToString(" · "))
-        if (o.card != null) Row(Modifier.fillMaxWidth()) {
+        if (o.hasCard) Row(Modifier.fillMaxWidth()) {
             Metric("Повышенный спрос", o.surge?.let { rub(it) + (pctOf(it, o.fare)?.let { p -> " · ${pct1(p)}" } ?: "") } ?: "—", Modifier.weight(1f), size = 19.sp)
             Metric("Комиссия Яндекса", o.commissionPct?.let { pct(it) + (o.commissionBasePct?.let { b -> " вместо ${pct(b)}" } ?: "") } ?: "—", Modifier.weight(1f), size = 19.sp)
             Metric("Уровень сэкономил", o.loyaltySaving?.let { rub(it) } ?: "—", Modifier.weight(1f), GOOD, size = 19.sp)
@@ -358,7 +358,10 @@ private fun OrderCard(s: State, o: Order, g: Gaps, shift: Shift, open: (Dlg) -> 
             o.lateSec?.let { late(it) }, o.endAt?.let { "выполнен ${clockSec(it)}" },
         ).joinToString(" · "))
         o.loyaltyPts?.let { Note("баллы лояльности +$it") }
-        if (o.tips > 0) Note("чаевые +${rubK(o.tips)}")
+        if (o.tips != null && o.tips > 0) Note("чаевые +${rubK(o.tips)}")
+        if(o.recognized.isNotEmpty()) Secondary("Распознанные поля") {
+            open(Dlg.Report(o.recognized.entries.joinToString("\n") { (k,v) -> "$k — ${v ?: "отсутствует"}" }))
+        }
         v.comment?.let { Text(it, fontSize = 16.sp) }
         if (!o.checked) Text("Оплата минус удержания не равна «Итого» — проверьте суммы.", color = WARN)
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { Secondary("Исправить") { open(Dlg.OrderForm(o, shift.id)) } }
@@ -514,7 +517,7 @@ private fun TariffsTab(s: State) {
             Rule()
         }
         val src = if (all || cur == null) s.orders else s.ordersOf(cur)
-        val bySurge = src.filter { it.card != null }.groupBy { it.tariff ?: UNKNOWN_TARIFF }
+        val bySurge = src.filter { it.hasCard }.groupBy { it.tariff ?: UNKNOWN_TARIFF }
         if (bySurge.isNotEmpty()) {
             Note("Повышенный спрос по тарифам (только заказы, снятые автопилотом):")
             for ((t, os) in bySurge) Note("$t: ${rub(os.sumOf { it.surge ?: 0L })} спроса из ${rub(os.sumOf { it.fare })} · " +
@@ -673,7 +676,7 @@ private fun HoursTab(s: State, now: Long) {
                 x.loadPct?.let { pct1(it) } ?: "—", x.perHour?.let { rub(it) } ?: "—"))
             Rule()
         }
-        val surged = s.orders.filter { it.card != null && it.endAt != null && (type < 0 || s.shifts.firstOrNull { sh -> sh.id == it.shiftId }?.let { sh -> dayType(sh.start) == type } == true) }
+        val surged = s.orders.filter { it.hasCard && it.endAt != null && (type < 0 || s.shifts.firstOrNull { sh -> sh.id == it.shiftId }?.let { sh -> dayType(sh.start) == type } == true) }
         if (surged.isNotEmpty()) {
             Heading("Повышенный спрос по времени", Modifier.padding(top = 10.dp))
             val g = surged.groupBy { bucketOf(it.endAt!!) }
@@ -801,7 +804,7 @@ private fun SettingsTab(s: State) {
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Heading("Telegram")
-            if (AutoService.dryRun) Note("В тестовой сборке Telegram отключён. Очередь сохранена.") else {
+            if (Telegram.disabled) Note("В тестовой сборке Telegram отключён. Очередь сохранена.") else {
                 SecretField("Токен бота (от @BotFather)", token, { token = it.trim() }, Modifier.fillMaxWidth())
                 Note("Токен — это пароль от бота. Не показывайте его на скриншотах; если он засветился, перевыпустите в @BotFather командой /revoke.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -823,23 +826,34 @@ private fun SettingsTab(s: State) {
                     runCatching { Store.parseBackup(safety.readText()) }.onSuccess { undo = safety; pending = it }.onFailure { msg = "Не удалось прочитать: $it" }
                 }
             }
-            if (!AutoService.dryRun) Note("Копия — файл rabstvo-yandexa-history-….json. Она также приходит в Telegram после каждой смены: если приложение придётся переустановить, " +
+            if (!Telegram.disabled) Note("Копия — файл rabstvo-yandexa-history-….json. Она также приходит в Telegram после каждой смены: если приложение придётся переустановить, " +
                 "скачайте последний такой файл из чата и восстановите его здесь.")
             Note("Отчёт парка уточняет реальное время заказов по номеру, добавляет прошлые смены, чаевые и оплаченные отмены. Повторная загрузка ничего не дублирует.")
             Heading("Экспорт для ИИ", Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Secondary("Сохранить файл для ИИ") { aiSaver.launch("rabstvo-yandexa-for-ai.md") }
-                if (!AutoService.dryRun) Secondary("Отправить в Telegram") { Telegram.sendAiExport(); msg = "Файл для ИИ поставлен в очередь отправки." }
+                if (!Telegram.disabled) Secondary("Отправить в Telegram") { Telegram.sendAiExport(); msg = "Файл для ИИ поставлен в очередь отправки." }
             }
             Note("Один файл со всеми сменами, заказами и расходами в рублях и с пояснением полей — его можно целиком отдать ChatGPT или Claude для анализа. В Telegram — также командой /ai.")
             Heading("Яндекс Про: помощник", Modifier.padding(top = 10.dp))
             val assessment by AutoService.preview.collectAsState()
             val outcome by AutoService.lastResult.collectAsState()
-            if (AutoService.dryRun) Heading("ТЕСТОВЫЙ · без записи и отправки")
-            outcome?.let { Note(it.reason) }
+            LaunchedEffect(Unit) { AutoService.loadMode(ctx) }
+            val working by AutoService.working.collectAsState()
+            Heading(if(working) "РАБОЧИЙ · сохранение заказов" else "ТЕСТОВЫЙ · без записи")
+            Secondary(if(working) "Переключить в тестовый режим" else "Включить рабочий режим") {
+                AutoService.setMode(ctx,!working)
+            }
+            if(working && outcome==PilotStop.DATE && assessment!=null) {
+                val candidate=requireNotNull(assessment)
+                var date by remember(candidate) { mutableStateOf("") }
+                Field("Дата карточки, ГГГГ-ММ-ДД",date,{date=it},number=false)
+                val parsed=runCatching { java.time.LocalDate.parse(date.trim()) }.getOrNull()
+                if(parsed!=null) Secondary("Подтвердить дату и сохранить") { AutoService.confirmDate(candidate,parsed) }
+            }
+            if(assessment==null) outcome?.let { Note(it.reason) }
             assessment?.let { result ->
-                Note(if (outcome != PilotStop.DONE) "Предварительные данные незавершённой проверки"
-                    else if (AutoService.dryRun) "Проверка завершена. Заказ не сохранён." else "Заказ сохранён.")
+                Note(outcome?.reason ?: "Предварительные данные")
                 if(result.review!=null) Note(result.review.display()) else {
                 result.issues.forEach { Note(it) }
                 result.fields().forEach { Note(it.display()) }
@@ -852,7 +866,7 @@ private fun SettingsTab(s: State) {
                     ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }
-            Note("Требуется Android 11 или новее. Выберите подходящий момент для сбора. Оставьте смену учёта открытой. На главном экране нажмите плавающую кнопку. Повторное нажатие останавливает сбор. После успешного сбора помощник вернётся на главный экран. При остановке вернитесь вручную.")
+            Note("Требуется Android 11 или новее. Выберите подходящий момент для сбора. Запись требует единственной смены, охватывающей весь заказ. На главном экране нажмите плавающую кнопку. Повторное нажатие останавливает сбор. После успешного сбора помощник вернётся на главный экран. При остановке вернитесь вручную.")
             var sequence by remember { mutableStateOf<String?>(null) }
             Secondary("Последовательность последнего запуска") {
                 sequence = ctx.getSharedPreferences("pilot_trace", android.content.Context.MODE_PRIVATE)
@@ -865,13 +879,13 @@ private fun SettingsTab(s: State) {
             }
             var preview by remember { mutableStateOf<String?>(null) }
             Secondary("Проверить диагностику помощника") {
-                preview = if (AutoService.dryRun) PilotStop.diagnostic(outcome?.name) else PilotStop.diagnostic(ctx.getSharedPreferences("pilot_status", android.content.Context.MODE_PRIVATE).getString("last", null))
+                preview = if (Telegram.disabled) PilotStop.diagnostic(outcome?.name) else PilotStop.diagnostic(ctx.getSharedPreferences("pilot_status", android.content.Context.MODE_PRIVATE).getString("last", null))
                 if (preview == null) msg = "Нет сохранённого результата помощника."
             }
             preview?.let { diagnostic ->
                 AlertDialog(onDismissRequest = { preview = null }, title = { Text("Диагностика помощника") },
                     text = { Text(diagnostic) },
-                    confirmButton = { if (!AutoService.dryRun) TextButton({ Telegram.send(diagnostic); preview = null }) { Text("Отправить в Telegram") } },
+                    confirmButton = { if (!Telegram.disabled) TextButton({ Telegram.send(diagnostic); preview = null }) { Text("Отправить в Telegram") } },
                     dismissButton = { TextButton({ preview = null }) { Text("Закрыть") } })
             }
             Note("Включение: «Включить в настройках Android» → «Установленные» (или «Скачанные») приложения → «Рабство Яндекса — помощник». " +
@@ -928,7 +942,7 @@ private fun EndDialog(s: State, shift: Shift, close: () -> Unit) {
         Field("Окончание, ЧЧ:ММ", end, { end = it }, number = false)
         Field("Топливо фактически, ₽ (пусто — оставить план ${rub(st.fuel)})", fuel, { fuel = it })
         Field("Одометр на конец, км (необязательно)", odo, { odo = it })
-        if (!AutoService.dryRun) Note("Итоговый отчёт, картинка с графиком смены и резервная копия уйдут в Telegram.")
+        if (!Telegram.disabled) Note("Итоговый отчёт, картинка с графиком смены и резервная копия уйдут в Telegram.")
     }
 }
 
@@ -949,6 +963,7 @@ private fun EntryDialog(shiftId: Long, close: () -> Unit) {
 
 @Composable
 private fun OrderDialog(d: Dlg.OrderForm, close: () -> Unit) {
+    val ctx = LocalContext.current
     val o = d.order
     val det = d.loose?.d
     var fare by remember { mutableStateOf(rubField(o?.fare)) }; var service by remember { mutableStateOf(rubField(o?.service)) }
@@ -969,11 +984,15 @@ private fun OrderDialog(d: Dlg.OrderForm, close: () -> Unit) {
         val t = timeOf(end, now + 60_000)
         Store.mutate { s ->
             val saved = (o ?: Order(Store.newId(), d.shiftId, 0, 0, 0, 0, 0, source = "manual")).copy(
-                fare = f!!, service = sv, park = pk, other = ot, payout = p!!, tips = kopOf(tips) ?: 0,
+                fare = f!!, service = sv, park = pk, other = ot, payout = p!!, tips = kopOf(tips),
                 number = number.trim().ifEmpty { null }, tariff = tariff.trim().ifEmpty { null }, payment = pay.trim().ifEmpty { null }, meters = kmv.replace(',', '.').toDoubleOrNull()?.let { (it * 1000).toInt() }, durationSec = durSec,
                 endAt = t ?: o?.endAt, timeSource = if (t != null && t != o?.endAt) TimeSource.MANUAL else o?.timeSource ?: TimeSource.UNKNOWN,
                 checked = !mismatch, edited = true,   // человек посмотрел; если суммы всё равно не сходятся — пометка остаётся
             )
+            if(saved.number != null && s.orders.any { it.id != saved.id && it.number?.trim() == saved.number }) {
+                android.widget.Toast.makeText(ctx, "Заказ уже учтён", android.widget.Toast.LENGTH_SHORT).show()
+                return@mutate s
+            }
             s.copy(orders = if (o == null) s.orders + saved else s.orders.map { if (it.id == saved.id) saved else it }, loose = s.loose.filter { it.id != d.loose?.id })
         }
         close()

@@ -371,7 +371,7 @@ fun idleGaps(os: List<Order>): List<Long> = os.filter { it.createdAt != null && 
     }
 
 fun cardStats(os: List<Order>): CardStats? {
-    val xs = os.filter { it.card != null }
+    val xs = os.filter { it.hasCard }
     if (xs.isEmpty()) return null
     val withPct = xs.filter { it.commissionPct != null }
     val withBase = withPct.filter { it.commissionBasePct != null }

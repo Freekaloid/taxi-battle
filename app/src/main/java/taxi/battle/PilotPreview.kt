@@ -97,7 +97,7 @@ internal data class PilotCard(
     }
 }
 
-internal data class PilotAssessment(val card: PilotCard, val shift: Shift?, val epochs: Map<String,Long>?, val issues: List<String>, val supplemental: List<PreviewField> = emptyList(), val review: RouteReview? = null) {
+internal data class PilotAssessment(val card: PilotCard, val shift: Shift?, val epochs: Map<String,Long>?, val issues: List<String>, val supplemental: List<PreviewField> = emptyList(), val review: RouteReview? = null, val historyDate: LocalDate? = null) {
     fun order(id: Long): Order {
         check(issues.isEmpty())
         val c = requireNotNull(card.cost)

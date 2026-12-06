@@ -4,7 +4,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 internal enum class ButtonState(val label: String) {
     READY("Готов"), PREPARING("Подготовка"), COLLECTING("Сбор · нажмите для стопа"),
-    STOPPED("Остановлено"), SUCCESS("Успешно"), ERROR("Ошибка")
+    SAVED("Заказ сохранён"), DUPLICATE("Заказ уже учтён"), NO_SHIFT("Не определена смена"),
+    DATE("Требуется подтверждение даты"), INCOMPLETE("Сбор не завершён"), STOPPED("Остановлено"), SUCCESS("Успешно"), ERROR("Ошибка")
 }
 
 internal data class ButtonSize(val width: Int, val height: Int)

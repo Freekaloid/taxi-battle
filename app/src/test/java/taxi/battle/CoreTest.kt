@@ -500,7 +500,7 @@ class CoreTest {
         s = r.state
         assertEquals(1, r.updated); assertEquals(2, r.added); assertEquals(1, r.newShifts); assertEquals(1, r.compensations); assertEquals(1, r.skipped)
         val fixed = s.orders.first { it.number == "873879" }
-        assertEquals(TimeSource.REPORT, fixed.timeSource); assertEquals(43 * 60 + 1, fixed.durationSec); assertEquals(60_00, fixed.tips)
+        assertEquals(TimeSource.REPORT, fixed.timeSource); assertEquals(43 * 60 + 1, fixed.durationSec); assertEquals(60_00L, fixed.tips)
         assertEquals("03:55", clock(fixed.endAt!!)); assertEquals(50395, fixed.meters)
         val imported = s.shifts.first { it.imported }
         assertTrue(imported.bought); assertNull(imported.number); assertEquals(2, s.ordersOf(imported).size)

@@ -152,7 +152,7 @@ fun State.orderReport(shift: Shift, o: Order, now: Long, before: ShiftStats?): S
         appendLine("Парк: −${rubK(o.park)}${pctText(o.park, o.fare)}")
         appendLine("Другие удержания: −${rubK(o.other)}${pctText(o.other, o.fare)}")
         appendLine("Получено: <b>${rubK(o.payout)}</b>${pctText(o.fare - o.payout, o.fare).replace("(", "(удержано ")}")
-        if (o.tips > 0) appendLine("Чаевые: +${rubK(o.tips)} · всего с чаевыми <b>${rubK(o.income)}</b>")
+        if (o.tips != null && o.tips > 0) appendLine("Чаевые: +${rubK(o.tips)} · всего с чаевыми <b>${rubK(o.income)}</b>")
         orderExtra(o)?.let { appendLine(it) }
         if (!o.checked) appendLine("⚠️ Суммы на экране не сходятся — проверьте заказ.")
         if (o.repaired) appendLine("ℹ️ Запятая в сумме восстановлена распознаванием.")
@@ -287,7 +287,7 @@ fun State.ordersCsv() = (listOf("id;shift_id;shift_number;car;number;end_at_msk;
     orders.sortedBy { it.sortKey }.map { o ->
         val s = shifts.firstOrNull { it.id == o.shiftId }
         csv(o.id, o.shiftId, s?.number, s?.car, o.number, o.endAt?.let { dateIso(it) }, o.timeSource, o.tariff, o.payment, money(o.fare), money(o.service), money(o.park), money(o.other),
-            money(o.payout), money(o.tips), o.durationSec, o.meters, o.checked, o.repaired, o.edited, o.source,
+            money(o.payout), o.tips?.let(::money), o.durationSec, o.meters, o.checked, o.repaired, o.edited, o.source,
             o.surge?.let { money(it) }, o.commissionPct, o.commissionBasePct, o.modeFee?.let { money(it) }, o.vat?.let { money(it) }, o.loyaltyPts)
     }).joinToString("\n")
 
@@ -396,7 +396,7 @@ fun State.aiExport(now: Long): String {
         for (sh in shifts.sortedBy { it.start }) for (o in ordersOf(sh)) {
             appendLine(csv(num(sh), o.number, o.endAt?.let { dateIso(it) } ?: "неизвестно",
                 when (o.timeSource) { TimeSource.REPORT -> "отчёт парка"; TimeSource.SCREENSHOT -> "скриншот"; TimeSource.MANUAL -> "вручную"; TimeSource.UNKNOWN -> "неизвестно" ; TimeSource.CARD -> "карточка Яндекс Про" },
-                o.tariff, o.payment, money(o.fare), money(o.service), money(o.park), money(o.other), money(o.payout + o.tips), money(o.tips),
+                o.tariff, o.payment, money(o.fare), money(o.service), money(o.park), money(o.other), money(o.income), o.tips?.let(::money),
                 o.durationSec?.let { r1(it / 60.0) }, o.meters?.let { r1(it / 1000.0) }, g.before[o.id]?.let { r1(it / 60.0) }, if (o.checked) "да" else "нет",
                 o.surge?.let { money(it) }, o.commissionPct, o.commissionBasePct, o.modeFee?.let { money(it) }, o.vat?.let { money(it) }, o.loyaltyPts,
                 o.createdAt?.let { dateIso(it) }, o.arrivedAt?.let { dateIso(it) }, o.pickedAt?.let { dateIso(it) },

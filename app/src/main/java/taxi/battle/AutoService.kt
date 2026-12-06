@@ -37,7 +37,19 @@ import kotlin.math.abs
 /** Сбор по явному нажатию. Все жесты проходят через act. */
 class AutoService : AccessibilityService() {
     companion object {
-        internal const val dryRun = true
+        internal val working = MutableStateFlow(false)
+        internal fun loadMode(ctx: android.content.Context) {
+            working.value = ctx.getSharedPreferences("pilot_mode", MODE_PRIVATE).getBoolean("working", false)
+        }
+        internal fun setMode(ctx: android.content.Context, enabled: Boolean) {
+            ctx.getSharedPreferences("pilot_mode", MODE_PRIVATE).edit().putBoolean("working", enabled).apply()
+            working.value = enabled
+            lastResult.value = null
+        }
+        internal fun confirmDate(candidate: PilotAssessment, date: java.time.LocalDate) {
+            if (!working.value || lastResult.value != PilotStop.DATE || preview.value !== candidate) return
+            lastResult.value = runCatching { Store.saveCollected(candidate,System.currentTimeMillis(),date) }.getOrDefault(PilotStop.ERROR)
+        }
         internal val preview = MutableStateFlow<PilotAssessment?>(null)
         internal val lastResult = MutableStateFlow<PilotStop?>(null)
         val running = MutableStateFlow(false)
@@ -55,6 +67,8 @@ class AutoService : AccessibilityService() {
     private var subtitle: TextView? = null
     private var job: Job? = null
     private val run = PilotRun()
+    private var workingAtStart = false
+    private var titleView: TextView? = null
     private var shiftId: Long? = null
     private var windowId = -1
     private var revision = 0L
@@ -86,9 +100,11 @@ class AutoService : AccessibilityService() {
             disableSelf()
             return
         }
-        if (!dryRun) Store.init(this)
+        Store.init(this)
+        loadMode(this)
         running.value = true
         showButton()
+        scope.launch { working.collect { titleView?.text = if(it) "РАБОЧИЙ · СБОР" else "ТЕСТОВЫЙ · СБОР" } }
     }
 
     private fun stop(code: PilotStop) {
@@ -136,7 +152,7 @@ class AutoService : AccessibilityService() {
     private fun checkContext() {
         val window = activeWindow()
         run.check(SystemClock.elapsedRealtime(), Build.VERSION.SDK_INT, running.value,
-            shiftId != null && shiftId == Store.state.value.active?.id, window?.root?.packageName?.toString())
+            shiftId == Store.state.value.active?.id, window?.root?.packageName?.toString())
         if (window?.id != windowId) halt(PilotStop.WINDOW)
     }
 
@@ -159,7 +175,7 @@ class AutoService : AccessibilityService() {
             addView(TextView(context).apply { text = "→"; textSize = 26f; setTextColor(GOLD.toArgb()); setPadding(0, 0, dp(12), 0) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(TextView(context).apply { text = if (dryRun) "ТЕСТОВЫЙ · СБОР" else "РАССЧИТАТЬ РАБСТВО"; textSize = 14f; setTextColor(GOLD.toArgb()); setTypeface(typeface, android.graphics.Typeface.BOLD); letterSpacing = 0.04f })
+                addView(TextView(context).apply { titleView = this; text = if (working.value) "РАБОЧИЙ · СБОР" else "ТЕСТОВЫЙ · СБОР"; textSize = 14f; setTextColor(GOLD.toArgb()); setTypeface(typeface, android.graphics.Typeface.BOLD); letterSpacing = 0.04f })
                 addView(TextView(context).apply { text = "Готов"; textSize = 12f; setTextColor(INK.toArgb()) }.also { subtitle = it })
             })
         }
@@ -223,11 +239,17 @@ class AutoService : AccessibilityService() {
     private fun result(code: PilotStop) {
 
         lastResult.value = code
-        if (!dryRun) getSharedPreferences("pilot_status", MODE_PRIVATE).edit().putString("last", code.name).apply()
+        if (workingAtStart) getSharedPreferences("pilot_status", MODE_PRIVATE).edit().putString("last", code.name).apply()
         label(when (code) {
+            PilotStop.SAVED -> ButtonState.SAVED
+            PilotStop.DUPLICATE -> ButtonState.DUPLICATE
+            PilotStop.NO_SHIFT, PilotStop.MANY_SHIFTS -> ButtonState.NO_SHIFT
+            PilotStop.DATE -> ButtonState.DATE
+            PilotStop.PARTIAL -> ButtonState.INCOMPLETE
             PilotStop.DONE -> ButtonState.SUCCESS
             PilotStop.ERROR, PilotStop.OCR_INIT -> ButtonState.ERROR
-            else -> ButtonState.STOPPED
+            PilotStop.USER, PilotStop.WINDOW, PilotStop.WORK -> ButtonState.STOPPED
+            else -> ButtonState.INCOMPLETE
         })
         trace?.add(event(TraceCode.END).copy(stop = code, buttonState = buttonState, bounds = button?.let(::bounds)))
         toast(code.reason)
@@ -254,6 +276,7 @@ class AutoService : AccessibilityService() {
         trace?.add(event(TraceCode.OVERLAY_BEFORE).copy(bounds = overlayBefore, buttonState = buttonState))
         preview.value = null
         lastResult.value = null
+        workingAtStart = working.value
         shiftId = Store.state.value.active?.id
         windowId = activeWindow()?.id ?: -1
         job = scope.launch {
@@ -371,11 +394,15 @@ class AutoService : AccessibilityService() {
         delay(150)
         val current=route(PilotScreen.HISTORY).completed ?: halt(PilotStop.SCREEN)
         if(current.caption!=first.caption) halt(PilotStop.MOVED)
+        val selectedDay = historyDay(current.parts,System.currentTimeMillis())
         clickRoute(current)
         val card = arrived(PilotScreen.CARD, allowOcrCard=true)
         val complete = if(card.screen == PilotScreen.CARD) readSheet() else { scanOcrCard(look()); false }
+        val assessed = preview.value?.copy(historyDate = selectedDay)
+        preview.value = assessed
         returnHome()
-        if(!complete) halt(PilotStop.PARTIAL)
+        if(!complete || assessed==null) halt(PilotStop.PARTIAL)
+        if(workingAtStart && working.value) halt(Store.saveCollected(assessed,System.currentTimeMillis()))
     }
 
     private fun route(screen: PilotScreen? = null): RouteView {
@@ -645,26 +672,7 @@ class AutoService : AccessibilityService() {
             frame = act(frame, PilotScreen.CARD, PilotScreen.CARD, Target.SCROLL, scroll = true) { it.cardAnchor() }
         }
         checkContext()
-        val assessed = preview.value ?: halt(PilotStop.READ)
-        if (assessed.issues.isNotEmpty()) halt(PilotStop.INVALID)
-        finishPilot(dryRun, assessed, save = {
-            var stored: Order? = null
-            Store.mutate { current ->
-                checkContext()
-                val confirmed = assessed.card.assess(current, System.currentTimeMillis())
-                preview.value = confirmed
-                if (confirmed.issues.isNotEmpty() || confirmed.shift?.id != assessed.shift?.id) halt(PilotStop.INVALID)
-                val order = confirmed.order(Store.newId())
-                stored = order
-                current.copy(orders = current.orders + order)
-            }
-            requireNotNull(stored)
-        }, report = { order ->
-            val current = Store.state.value
-            val shift = current.shifts.single { it.id == order.shiftId }
-            Telegram.start(this)
-            Telegram.send(current.orderReport(shift, order, System.currentTimeMillis(), null))
-        })
+        // OCR-only fallback supplies a partial preview. Only verified native details can be committed.
     }
 
     /** Ключ строки для «уже раскрывали»: подпись на той же высоте + сумма. Координаты меняются при прокрутке, ключ — нет. */

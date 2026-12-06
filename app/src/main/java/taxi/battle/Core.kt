@@ -46,7 +46,7 @@ data class Order(
     val park: Long,
     val other: Long,             // другие удержания (налог)
     val payout: Long,            // «Итого» на экране
-    val tips: Long = 0,
+    val tips: Long? = 0,
     val number: String? = null,
     val tariff: String? = null,
     val payment: String? = null,
@@ -73,6 +73,10 @@ data class Order(
     val arrivedAt: Long? = null,          // на месте подачи
     val pickedAt: Long? = null,           // пассажир сел — «В пути»
     val etaAt: Long? = null,              // ожидаемое время подачи
+    val departedAt: Long? = null,
+    val recognized: Map<String,String?> = emptyMap(),
+    val tax: Long? = null, val serviceCommission: Long? = null, val finalPayout: Long? = null,
+    val statedLoyaltySaving: Long? = null,
 ) {
     /** Подача: от назначения до «На месте» — время без пассажира на каждый заказ. */
     val pickupSec get() = if (createdAt != null && arrivedAt != null) (arrivedAt - createdAt) / 1000 else null
@@ -81,10 +85,11 @@ data class Order(
     /** Опоздание к подаче относительно ожидаемого (меньше нуля — приехал раньше). */
     val lateSec get() = if (arrivedAt != null && etaAt != null) (arrivedAt - etaAt) / 1000 else null
     /** Сколько сэкономила скидка за уровень лояльности (по проценту «снижена с …»). */
-    val loyaltySaving get() = if (commissionPct != null && commissionBasePct != null) Math.round(fare * (commissionBasePct - commissionPct) / 100) else null
+    val loyaltySaving get() = statedLoyaltySaving ?: if (commissionPct != null && commissionBasePct != null) Math.round(fare * (commissionBasePct - commissionPct) / 100) else null
     val hasDetails get() = number != null || durationSec != null || meters != null
     val startAt get() = if (endAt != null && durationSec != null) endAt - durationSec * 1000L else null
-    val income get() = payout + tips
+    val hasCard get() = card != null || recognized.isNotEmpty()
+    val income get() = payout + (tips ?: 0L)
     val sortKey get() = endAt ?: shotAt ?: Long.MAX_VALUE
 }
 

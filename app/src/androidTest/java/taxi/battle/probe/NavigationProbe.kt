@@ -25,14 +25,31 @@ import java.util.concurrent.TimeUnit
 class NavigationProbe : Instrumentation() {
     private val vocabulary = listOf("Профиль","История заказов","Выйти на линию","Завершён","Комфорт",
         "Комфорт+","Создан","Выполнено","Комиссия","Стоимость поездки")
+    private var storageToken: java.util.UUID? = null
+    private var restart = false
+    private var storageOnly = false
     private var syntheticOnly = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        storageOnly = arguments?.getString("storageOnly") == "true"
+        if(storageOnly) storageToken = java.util.UUID.fromString(arguments?.getString("storageToken"))
+        restart = arguments?.getString("checkRestart") == "true"
         syntheticOnly = arguments?.getString("syntheticOnly") == "true"
         start()
     }
     override fun onStart() {
         val result = Bundle()
+        if(storageOnly) {
+            try {
+                taxi.battle.verifyCollectedStorage(targetContext,requireNotNull(storageToken),restart)
+                result.putString("storage","passed")
+                finish(-1,result)
+            } catch(e: Exception) {
+                result.putString("failure",e.javaClass.simpleName + "@" + e.stackTrace.firstOrNull { it.fileName=="CollectedStorageProbe.kt" }?.lineNumber)
+                finish(0,result)
+            }
+            return
+        }
         val reader = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         fun read(image: Bitmap): List<OcrLine> = Tasks.await(reader.process(InputImage.fromBitmap(image,0)),
             12,TimeUnit.SECONDS).textBlocks.flatMap { it.lines }.mapNotNull { l ->
