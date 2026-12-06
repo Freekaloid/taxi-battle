@@ -80,7 +80,10 @@ private fun App() {
     Column(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
         // Шапка: портрет и название слева, герб по центру, состояние смены справа.
         Box(Modifier.fillMaxWidth().height(68.dp)) {
-            Image(painterResource(R.drawable.crest), "Герб", Modifier.align(Alignment.Center).height(60.dp))
+            val preview by AutoService.preview.collectAsState()
+            val review = preview?.review
+            if (review != null) TextButton({ dlg = Dlg.Report(review.display()) },Modifier.align(Alignment.Center)) { Text("Предпросмотр сбора") }
+            else Image(painterResource(R.drawable.crest), "Герб", Modifier.align(Alignment.Center).height(60.dp))
             Row(Modifier.align(Alignment.CenterStart), verticalAlignment = Alignment.CenterVertically) {
                 Image(painterResource(R.drawable.portrait), null, Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)))
                 Text("  Рабство Яндекса", fontFamily = SERIF, fontWeight = FontWeight.Bold, fontSize = 26.sp)
@@ -837,8 +840,10 @@ private fun SettingsTab(s: State) {
             assessment?.let { result ->
                 Note(if (outcome != PilotStop.DONE) "Предварительные данные незавершённой проверки"
                     else if (AutoService.dryRun) "Проверка завершена. Заказ не сохранён." else "Заказ сохранён.")
+                if(result.review!=null) Note(result.review.display()) else {
                 result.issues.forEach { Note(it) }
                 result.fields().forEach { Note(it.display()) }
+                }
             }
             val auto by AutoService.running.collectAsState()
             Note(if (auto) "Служба включена: кнопка «Рассчитать рабство» видна поверх приложений." else "Служба выключена.", color = if (auto) GOOD else DIM)

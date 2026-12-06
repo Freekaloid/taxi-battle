@@ -6,6 +6,12 @@ import org.junit.Test
 class RouteTest {
     private val page=RouteItem(listOf(0),Bounds(0,0,2000,1104),"",false,true,true)
     private fun row(i:Int, s:String)=RouteItem(listOf(0,i),Bounds(0,200+i*50,2000,250+i*50),s,true,false,false)
+    @Test fun signedMoneyKeepsZeroAndRejectsPercentages() {
+        assertEquals(-105050L,signedKopecks("−1\u202f050,50\u00a0₽"))
+        assertEquals(0L,signedKopecks("0 ₽"))
+        assertNull(signedKopecks("21,42%"))
+        assertNull(signedKopecks("1 ₽ / 2 ₽"))
+    }
     @Test fun uppermostExplicitlyCompleted() {
         val cancelled=row(1,"10:10\nОтменён")
         val done=row(2,"10:05\nЗавершён")
@@ -33,7 +39,8 @@ class RouteTest {
         card.ingest(view)
         val a=card.assess(State(),0)
         assertEquals(8000L,a.card.cost?.total)
-        assertEquals(500L,a.card.tips)
+        assertNull(a.card.tips)
+        assertFalse(a.review!!.finances)
         assertEquals("123456",a.card.number)
         assertNull(a.shift)
         assertTrue(a.issues.isNotEmpty())

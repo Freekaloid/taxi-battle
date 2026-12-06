@@ -373,8 +373,9 @@ class AutoService : AccessibilityService() {
         if(current.caption!=first.caption) halt(PilotStop.MOVED)
         clickRoute(current)
         val card = arrived(PilotScreen.CARD, allowOcrCard=true)
-        if(card.screen == PilotScreen.CARD) readSheet() else scanOcrCard(look())
+        val complete = if(card.screen == PilotScreen.CARD) readSheet() else { scanOcrCard(look()); false }
         returnHome()
+        if(!complete) halt(PilotStop.PARTIAL)
     }
 
     private fun route(screen: PilotScreen? = null): RouteView {
@@ -471,7 +472,7 @@ class AutoService : AccessibilityService() {
         } finally { bitmap.recycle() }
     }
 
-    private suspend fun readSheet() {
+    private suspend fun readSheet(): Boolean {
         val data=RouteCard()
         val opened=mutableSetOf<String>()
         var pages=0
@@ -513,23 +514,36 @@ class AutoService : AccessibilityService() {
                 break
             }
         }
-        val collected=preview.value?.card ?: halt(PilotStop.READ)
-        if(collected.number==null || collected.cost==null) halt(PilotStop.READ)
+        val final=data.assess(Store.state.value,System.currentTimeMillis(),opened,true)
+        preview.value=final
+        return final.review?.complete==true
     }
 
     private suspend fun returnHome() {
         targetType=Target.RETURN
-        var v=route(PilotScreen.CARD)
-        val panel=v.cardPanel?.box ?: halt(PilotStop.SCREEN)
-        if(!performGlobalAction(GLOBAL_ACTION_BACK)) halt(PilotStop.SCREEN)
-        delay(400)
-        v=route()
-        if(v.screen==PilotScreen.CARD && v.cardPanel?.box!=panel) {
+        fun back() {
             if(!performGlobalAction(GLOBAL_ACTION_BACK)) halt(PilotStop.SCREEN)
+            trace?.add(event(TraceCode.ROUTE_BACK))
+        }
+        val original=route(PilotScreen.CARD).cardPanel?.box ?: halt(PilotStop.SCREEN)
+        back()
+        var last: Bounds?=null
+        for(i in 0 until 24) {
+            delay(150)
+            val v=route()
+            if(v.screen==PilotScreen.HISTORY) break
+            val box=v.cardPanel?.box
+            if(v.screen==PilotScreen.CARD && box!=null && box!=original && box.top>v.h*.65 && box==last) {
+                val confirmed=route(PilotScreen.CARD)
+                if(confirmed.cardPanel?.box!=box) halt(PilotStop.MOVED)
+                back()
+                break
+            }
+            last=if(v.screen==PilotScreen.CARD) box else null
         }
         arrived(PilotScreen.HISTORY)
         route(PilotScreen.HISTORY)
-        if(!performGlobalAction(GLOBAL_ACTION_BACK)) halt(PilotStop.SCREEN)
+        back()
         arrived(PilotScreen.PROFILE)
         clickRoute(route(PilotScreen.PROFILE).orders ?: halt(PilotStop.SCREEN))
         arrived(PilotScreen.HOME)
