@@ -27,16 +27,20 @@ object Telegram {
     private val chat get() = prefs(app).getString("chat", "").orEmpty()
 
     @Synchronized fun start(ctx: Context) {
-        if (started) return
+        if (BuildConfig.DEBUG || started) return
         started = true
         app = ctx.applicationContext
         thread(isDaemon = true, name = "tg-out") { while (true) { runCatching { weekly() }; runCatching { drain() }; wake.tryAcquire(30, TimeUnit.SECONDS); wake.drainPermits() } }
         thread(isDaemon = true, name = "tg-in") { while (true) { if (runCatching { poll() }.isFailure) Thread.sleep(15_000) } }
     }
 
-    fun send(html: String) { Store.enqueue(JSONObject().put("text", html)); wake.release() }
+    fun send(html: String) {
+        if (BuildConfig.DEBUG) return
+        Store.enqueue(JSONObject().put("text", html)); wake.release()
+    }
 
     fun sendFile(name: String, content: String) {
+        if (BuildConfig.DEBUG) return
         val f = File(app.cacheDir, "out-${System.nanoTime()}-$name").apply { writeText(content) }
         Store.enqueue(JSONObject().put("file", f.path).put("name", name)); wake.release()
     }
@@ -50,7 +54,7 @@ object Telegram {
     }
 
     /** Картинка с подписью (до 1024 символов). Рисуется в фоне, чтобы не тормозить экран. */
-    fun sendPhoto(name: String, caption: String = "", render: () -> ByteArray) = thread(name = "tg-png") {
+    fun sendPhoto(name: String, caption: String = "", render: () -> ByteArray) = if (BuildConfig.DEBUG) null else thread(name = "tg-png") {
         runCatching {
             val f = File(app.cacheDir, "out-${System.nanoTime()}-$name").apply { writeBytes(render()) }
             Store.enqueue(JSONObject().put("file", f.path).put("name", name).put("photo", true).put("caption", caption.take(1024))); wake.release()
@@ -131,6 +135,7 @@ object Telegram {
 
     /** Блокирует поток. Сохраняет токен, находит чат по последнему сообщению боту и шлёт проверочное сообщение. */
     fun connect(ctx: Context, newToken: String) {
+        if (BuildConfig.DEBUG) return
         val p = prefs(ctx)
         status.value = "Подключаюсь…"
         status.value = runCatching {

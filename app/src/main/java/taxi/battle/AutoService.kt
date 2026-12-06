@@ -37,6 +37,9 @@ import kotlin.math.abs
 /** Сбор по явному нажатию. Все жесты проходят через act. */
 class AutoService : AccessibilityService() {
     companion object {
+        internal val dryRun = BuildConfig.DEBUG
+        internal val preview = MutableStateFlow<PilotAssessment?>(null)
+        internal val lastResult = MutableStateFlow<PilotStop?>(null)
         val running = MutableStateFlow(false)
         const val YP = "ru.yandex.taximeter"
     }
@@ -57,8 +60,7 @@ class AutoService : AccessibilityService() {
             disableSelf()
             return
         }
-        Store.init(this)
-        Telegram.start(this)
+        if (!dryRun) Store.init(this)
         running.value = true
         showButton()
     }
@@ -125,7 +127,7 @@ class AutoService : AccessibilityService() {
             addView(TextView(context).apply { text = "→"; textSize = 26f; setTextColor(GOLD.toArgb()); setPadding(0, 0, dp(12), 0) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(TextView(context).apply { text = "РАССЧИТАТЬ РАБСТВО"; textSize = 14f; setTextColor(GOLD.toArgb()); setTypeface(typeface, android.graphics.Typeface.BOLD); letterSpacing = 0.04f })
+                addView(TextView(context).apply { text = if (dryRun) "ТЕСТОВЫЙ · СБОР" else "РАССЧИТАТЬ РАБСТВО"; textSize = 14f; setTextColor(GOLD.toArgb()); setTypeface(typeface, android.graphics.Typeface.BOLD); letterSpacing = 0.04f })
                 addView(TextView(context).apply { text = "Готов"; textSize = 12f; setTextColor(INK.toArgb()) }.also { subtitle = it })
             })
         }
@@ -151,7 +153,8 @@ class AutoService : AccessibilityService() {
     }
 
     private fun result(code: PilotStop) {
-        getSharedPreferences("pilot_status", MODE_PRIVATE).edit().putString("last", code.name).apply()
+        lastResult.value = code
+        if (!dryRun) getSharedPreferences("pilot_status", MODE_PRIVATE).edit().putString("last", code.name).apply()
         subtitle?.text = when (code) {
             PilotStop.DONE -> "Успешно завершено"
             PilotStop.ERROR -> "Ошибка"
@@ -162,13 +165,15 @@ class AutoService : AccessibilityService() {
 
     private fun autopilot() {
         if (job?.isCompleted == false || !run.begin(SystemClock.elapsedRealtime())) return
+        preview.value = null
+        lastResult.value = null
         shiftId = Store.state.value.active?.id
         windowId = activeWindow()?.id ?: -1
         subtitle?.text = "Сбор · нажмите для остановки"
         job = scope.launch {
             try {
                 checkContext()
-                withTimeoutOrNull(60_000) { pilot(shiftId!!); true } ?: halt(PilotStop.TIME)
+                withTimeoutOrNull(60_000) { pilot(); true } ?: halt(PilotStop.TIME)
                 result(PilotStop.DONE)
             } catch (e: Halt) {
                 result(e.causeCode)
@@ -180,12 +185,15 @@ class AutoService : AccessibilityService() {
         }
     }
 
-    private suspend fun pilot(shiftId: Long) {
+    private suspend fun pilot() {
         var frame = look()
         frame = act(frame, PilotScreen.HOME, PilotScreen.PROFILE) { it.label("Профиль") }
         frame = act(frame, PilotScreen.PROFILE, PilotScreen.HISTORY) { it.label("История заказов") }
         frame = act(frame, PilotScreen.HISTORY, PilotScreen.CARD) { it.completed() }
-        var time: String? = null; var cost: Parsed? = null; var details: Parsed? = null; var tips = 0L
+        var cost: Parsed? = null; var details: Parsed? = null; var tips: Long? = null
+        val headers = mutableSetOf<CardHeader>()
+        val numbers = mutableSetOf<String>()
+        val taxes = mutableSetOf<Long>()
         var scan = CardScan()
         var column = emptyList<Long>()                 // столбец сумм, склеенный из окончательных снимков
         var stages: Timeline? = null                   // раскрытая «Длительность поездки»
@@ -196,14 +204,23 @@ class AutoService : AccessibilityService() {
             val s = frame
             val left = s.left
             val costBefore = cost
-            if (time == null && cost == null) time = cardTime(left)
+            headers += left.mapNotNull { readCardHeader(it.text) }
+            numbers += labelledNumbers(left)
+            left.filter { it.norm.startsWith(norm("Удержание налогов")) }.forEach { label ->
+                val row = left.filter { abs(it.cy-label.cy) <= (label.bottom-label.top)/2 }
+                row.flatMap { moneyIn(it.text) }.singleOrNull()?.let { taxes += it }
+            }
             val p = parse(left.map { it.text })
             // Свёрнутый расчёт по порядку строк; «Итого» больше расчётного — разница это чаевые.
             // Запасной вариант — пять сошедшихся сумм. «Последние пять как есть» не берём: даёт сдвиг, если «Итого» обрезано краем.
-            if (cost == null) {
+            if (tips == null) {
                 val cc = collapsedCost(left, s.w, s.h)
-                if (cc != null) { cost = Parsed(cc.first, null); tips = cc.second }
-                else if (p.cost != null && p.cost.checked) cost = Parsed(p.cost, null)
+                if (cc != null) {
+                    if (cost?.cost?.let { it.fare != cc.first.fare || it.total != cc.first.total } == true)
+                        halt(PilotStop.MOVED)
+                    cost = Parsed(cc.first, null)
+                    tips = cc.second
+                } else if (cost == null && p.cost != null) cost = Parsed(p.cost, null)
             }
             // Детали собираются по частям: номер и тариф выше, пробег — под временем поездки.
             val d = p.details
@@ -216,7 +233,23 @@ class AutoService : AccessibilityService() {
             // Баллы приоритета (ниже, в «Деталях заказа») не учитываем.
             val sc = scanCard(left, s.h)
             scan += sc.copy(priority = null, loyalty = if (costBefore == null) sc.priority ?: sc.loyalty else null)
-            if (stages == null) stages = timeline(left, s.w)
+            verifiedTimeline(left, s.w)?.let { latest ->
+                if (stages != null && latest != stages) halt(PilotStop.MOVED)
+                stages = latest
+            }
+            fun assessment(): PilotAssessment {
+                val c = cost?.cost
+                val a = c?.let { cardExtra(it.fare,it.service,it.park,scan) } ?: CardExtra()
+                val b = tips?.let { knownTips -> c?.takeIf { it.checked }?.let {
+                    cardBreakdown(column,it.copy(total=it.total+knownTips))
+                } }
+                val extra = a.copy(surge=b?.surge ?: a.surge, commissionPct=a.commissionPct ?: b?.commissionPct,
+                    commission=b?.commission ?: a.commission, modeFee=b?.modeFee ?: a.modeFee, vat=b?.vat ?: a.vat)
+                return PilotCard(headers.singleOrNull(), stages, numbers.singleOrNull(), details?.details,
+                    c, tips, extra, headers.size>1 || numbers.size>1 || taxes.size>1, taxes.singleOrNull())
+                    .assess(Store.state.value,System.currentTimeMillis())
+            }
+            preview.value = assessment()
             // Раскрываем только после того, как сумма снята: раскрытый расчёт уже не сходится пятью числами подряд.
             val collapsed = collapsedRows(left, s.w, s.h)
             if (cost != null) {
@@ -237,6 +270,7 @@ class AutoService : AccessibilityService() {
             val dd = details?.details
             val pay = if (dd != null && dd.payment == null) paymentIn(left) else null
             if (dd != null && pay != null) details = Parsed(null, dd.copy(payment = pay))
+            preview.value = assessment()
             // Время поездки раскрыто, пробег и оплата видны — ниже в карточке ничего нужного нет, возвращаемся.
             // Если оплату не узнали, после пробега листаем ещё один раз и всё равно заканчиваем.
             if (cost != null && stages != null && details?.details?.meters != null) {
@@ -247,77 +281,26 @@ class AutoService : AccessibilityService() {
             frame = act(frame, PilotScreen.CARD, PilotScreen.CARD, scroll = true) { it.cardAnchor() }
         }
         checkContext()
-        save(shiftId, cost ?: halt(PilotStop.READ), details ?: halt(PilotStop.READ), tips, time, scan, column, stages)
-    }
-
-    /**
-     * Те же шаги, что у скриншотов: сумма, потом детали. Затем время из карточки и детали из раскрытых блоков.
-     * Если заказ уже был записан (скриншотами или прошлым запуском) — только дополняет его деталями.
-     */
-    private fun save(activeId: Long, cost: Parsed, details: Parsed, tipsFound: Long, time: String?, scan: CardScan, column: List<Long>, stages: Timeline?) {
-        val now = System.currentTimeMillis()
-        val ts = stages?.epochs(now)
-        // Заказ идёт в ту смену, во время которой он выполнен (по «Выполнено» из карточки), а не обязательно в текущую.
-        val shiftId = ts?.get("done")?.let { done ->
-            Store.state.value.shifts.lastOrNull { done >= it.start - 15 * 60_000 && done <= (it.end ?: now) + 5 * 60_000 }?.id
-                ?: halt(PilotStop.SHIFT)
-        } ?: activeId
-        var before: ShiftStats? = null
-        var done: Order? = null
-        Store.mutate { st ->
-            before = st.shifts.firstOrNull { it.id == shiftId }?.let { st.stats(it, now) }
-            val a = st.ingest(shiftId, cost, now, Store::newId).state
-            a.ingest(shiftId, details, now + 1, Store::newId).also { done = it.completed }.state
-        }
-        val c = cost.cost!!
-        // Главное — шаблон: суммы на своих местах. Арифметика по процентам — запасной вариант и источник ставки «без уровня».
-        val a = cardExtra(c.fare, c.service, c.park, scan)
-        val b = cardBreakdown(column, c.copy(total = c.total + tipsFound))         // в раскрытом виде «Итого» — с чаевыми
-        val x = CardExtra(
-            // Спрос: найденная сумма важнее «спроса не было» — из двух способов берём больший.
-            surge = listOfNotNull(b?.surge, a.surge).maxOrNull(), commissionPct = a.commissionPct ?: b?.commissionPct, commissionBasePct = a.commissionBasePct,
-            commission = b?.commission ?: a.commission, modeFee = b?.modeFee ?: a.modeFee, vat = b?.vat ?: a.vat,
-            loyaltyPts = a.loyaltyPts,
-        )
-        fun Order.enrich() = copy(
-            surge = x.surge ?: surge, commissionPct = x.commissionPct ?: commissionPct, commissionBasePct = x.commissionBasePct ?: commissionBasePct,
-            modeFee = x.modeFee ?: modeFee, vat = x.vat ?: vat, loyaltyPts = x.loyaltyPts ?: loyaltyPts,
-            card = card ?: "Карточка распознана без сохранения текста экрана",
-            tips = if (tipsFound > 0) tipsFound else this.tips,
-        ).let { o ->
-            // Этапы из карточки — самое точное время заказа: «Выполнено» становится временем завершения.
-            if (ts == null) o else o.copy(
-                createdAt = ts["created"], arrivedAt = ts["arrived"], pickedAt = ts["picked"], etaAt = ts["eta"],
-                endAt = ts["done"], timeSource = TimeSource.CARD,
-                durationSec = o.durationSec ?: ts["picked"]?.let { p -> ts["done"]?.let { d -> ((d - p) / 1000).toInt() } },
-            )
-        }
-        val found = listOfNotNull(tipsFound.takeIf { it > 0 }?.let { "чаевые ${rub(it)}" }, x.surge?.let { "спрос ${rub(it)}" }, x.commissionPct?.let { "комиссия ${pct(it)}" }, x.modeFee?.let { "режим ${rub(it)}" }, x.vat?.let { "НДС ${rub(it)}" },
-            ts?.let { t -> t["arrived"]?.let { a -> t["created"]?.let { c -> "подача ${hm((a - c) / 1000)}" } } })
-            .joinToString(", ").ifEmpty { "деталей не найдено" }
-        val o0 = done ?: run {
-            val known = Store.state.value.orders.firstOrNull { it.number != null && it.number == details.details?.number }
-            if (known != null) {
-                // Расчёт снят с сошедшейся контрольной суммой — он точнее старой записи: суммы и смена исправляются.
-                // Заказ, исправленный вручную, не трогаем — только дополняем деталями.
-                val fixed = if (known.edited) known else known.copy(
-                    shiftId = shiftId, fare = c.fare, service = c.service, park = c.park, other = c.other, payout = c.total, checked = true, repaired = c.repaired,
-                )
-                Store.saveOrder(fixed.enrich())
-                toast("Заказ уже был записан — " + (if (known.edited) "дополнен" else "исправлен и дополнен") + ": $found", long = true)
+        val assessed = preview.value ?: halt(PilotStop.READ)
+        if (assessed.issues.isNotEmpty()) halt(PilotStop.INVALID)
+        finishPilot(dryRun, assessed, save = {
+            var stored: Order? = null
+            Store.mutate { current ->
+                checkContext()
+                val confirmed = assessed.card.assess(current, System.currentTimeMillis())
+                preview.value = confirmed
+                if (confirmed.issues.isNotEmpty() || confirmed.shift?.id != assessed.shift?.id) halt(PilotStop.INVALID)
+                val order = confirmed.order(Store.newId())
+                stored = order
+                current.copy(orders = current.orders + order)
             }
-            else halt(PilotStop.READ)
-            return
-        }
-        // Время из карточки — начало заказа; конец ≈ начало + поездка. Точнее, чем момент нажатия кнопки.
-        val start = time?.let { timeOf(it, now) }
-        val o = (if (start != null && o0.durationSec != null) o0.copy(endAt = start + o0.durationSec * 1000L, timeSource = TimeSource.CARD) else o0).enrich()
-        Store.saveOrder(o)
-        val s = Store.state.value
-        val shift = s.shifts.firstOrNull { it.id == shiftId } ?: halt(PilotStop.SHIFT)
-        val st = s.stats(shift, now)
-        toast("Заказ ${st.orders}: ${rub(o.payout)} · чистыми ${rub(st.net)} · $found", long = true)
-        if (o.endAt != null) Telegram.send(s.orderReport(shift, o, now, before))
+            requireNotNull(stored)
+        }, report = { order ->
+            val current = Store.state.value
+            val shift = current.shifts.single { it.id == order.shiftId }
+            Telegram.start(this)
+            Telegram.send(current.orderReport(shift, order, System.currentTimeMillis(), null))
+        })
     }
 
     /** Ключ строки для «уже раскрывали»: подпись на той же высоте + сумма. Координаты меняются при прокрутке, ключ — нет. */

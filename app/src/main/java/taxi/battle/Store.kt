@@ -70,7 +70,10 @@ object Store {
                 if (a === b) return
                 val before = a.associateBy(id)
                 val after = b.associateBy(id)
-                for ((k, v) in after) if (before[k] != v) d.insertWithOnConflict(t, null, ContentValues().apply { put("id", k); put("json", json(v).toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+                for ((k, v) in after) if (before[k] != v) {
+                    val row = ContentValues().apply { put("id", k); put("json", json(v).toString()) }
+                    check(d.insertWithOnConflict(t, null, row, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+                }
                 for (k in before.keys - after.keys) d.delete(t, "id=?", arrayOf(k.toString()))
             }
             sync("shifts", old.shifts, new.shifts, { it.id }, ::json)

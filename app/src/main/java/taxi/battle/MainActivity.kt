@@ -798,14 +798,16 @@ private fun SettingsTab(s: State) {
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Heading("Telegram")
-            SecretField("Токен бота (от @BotFather)", token, { token = it.trim() }, Modifier.fillMaxWidth())
-            Note("Токен — это пароль от бота. Не показывайте его на скриншотах; если он засветился, перевыпустите в @BotFather командой /revoke.")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Secondary("Подключить") { scope.launch(Dispatchers.IO) { Telegram.connect(ctx, token) } }
-                Secondary("Отправить выгрузку в Telegram") { Telegram.sendExport(); msg = "Файлы поставлены в очередь отправки." }
+            if (AutoService.dryRun) Note("В тестовой сборке Telegram отключён. Очередь сохранена.") else {
+                SecretField("Токен бота (от @BotFather)", token, { token = it.trim() }, Modifier.fillMaxWidth())
+                Note("Токен — это пароль от бота. Не показывайте его на скриншотах; если он засветился, перевыпустите в @BotFather командой /revoke.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Secondary("Подключить") { scope.launch(Dispatchers.IO) { Telegram.connect(ctx, token) } }
+                    Secondary("Отправить выгрузку в Telegram") { Telegram.sendExport(); msg = "Файлы поставлены в очередь отправки." }
+                }
+                if (tg.isNotEmpty()) Note(tg)
+                Note("Бот отвечает на /status, /chart, /last, /report, /week, /heat, /history, /compare, /export, /ai, пока приложение запущено. Итоги недели приходят сами в воскресенье после 21:00.")
             }
-            if (tg.isNotEmpty()) Note(tg)
-            Note("Бот отвечает на /status, /chart, /last, /report, /week, /heat, /history, /compare, /export, /ai, пока приложение запущено. Итоги недели приходят сами в воскресенье после 21:00.")
             Heading("Данные", Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Secondary("Загрузить отчёт парка (CSV)") { picker.launch("*/*") }
@@ -818,16 +820,26 @@ private fun SettingsTab(s: State) {
                     runCatching { Store.parseBackup(safety.readText()) }.onSuccess { undo = safety; pending = it }.onFailure { msg = "Не удалось прочитать: $it" }
                 }
             }
-            Note("Копия — файл rabstvo-yandexa-history-….json. Она также приходит в Telegram после каждой смены: если приложение придётся переустановить, " +
+            if (!AutoService.dryRun) Note("Копия — файл rabstvo-yandexa-history-….json. Она также приходит в Telegram после каждой смены: если приложение придётся переустановить, " +
                 "скачайте последний такой файл из чата и восстановите его здесь.")
             Note("Отчёт парка уточняет реальное время заказов по номеру, добавляет прошлые смены, чаевые и оплаченные отмены. Повторная загрузка ничего не дублирует.")
             Heading("Экспорт для ИИ", Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Secondary("Сохранить файл для ИИ") { aiSaver.launch("rabstvo-yandexa-for-ai.md") }
-                Secondary("Отправить в Telegram") { Telegram.sendAiExport(); msg = "Файл для ИИ поставлен в очередь отправки." }
+                if (!AutoService.dryRun) Secondary("Отправить в Telegram") { Telegram.sendAiExport(); msg = "Файл для ИИ поставлен в очередь отправки." }
             }
             Note("Один файл со всеми сменами, заказами и расходами в рублях и с пояснением полей — его можно целиком отдать ChatGPT или Claude для анализа. В Telegram — также командой /ai.")
             Heading("Яндекс Про: помощник", Modifier.padding(top = 10.dp))
+            val assessment by AutoService.preview.collectAsState()
+            val outcome by AutoService.lastResult.collectAsState()
+            if (AutoService.dryRun) Heading("ТЕСТОВЫЙ · без записи и отправки")
+            outcome?.let { Note(it.reason) }
+            assessment?.let { result ->
+                Note(if (outcome != PilotStop.DONE) "Предварительные данные незавершённой проверки"
+                    else if (AutoService.dryRun) "Проверка завершена. Заказ не сохранён." else "Заказ сохранён.")
+                result.issues.forEach { Note(it) }
+                result.fields().forEach { Note(it.display()) }
+            }
             val auto by AutoService.running.collectAsState()
             Note(if (auto) "Служба включена: кнопка «Рассчитать рабство» видна поверх приложений." else "Служба выключена.", color = if (auto) GOOD else DIM)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -838,13 +850,13 @@ private fun SettingsTab(s: State) {
             Note("Требуется Android 11 или новее. Для испытания остановитесь и выйдите с линии в Яндекс Про. Оставьте смену учёта открытой. На главном экране нажмите плавающую кнопку. Повторное нажатие останавливает сбор. После остановки или завершения вернитесь вручную.")
             var preview by remember { mutableStateOf<String?>(null) }
             Secondary("Проверить диагностику помощника") {
-                preview = PilotStop.diagnostic(ctx.getSharedPreferences("pilot_status", android.content.Context.MODE_PRIVATE).getString("last", null))
+                preview = if (AutoService.dryRun) PilotStop.diagnostic(outcome?.name) else PilotStop.diagnostic(ctx.getSharedPreferences("pilot_status", android.content.Context.MODE_PRIVATE).getString("last", null))
                 if (preview == null) msg = "Нет сохранённого результата помощника."
             }
             preview?.let { diagnostic ->
                 AlertDialog(onDismissRequest = { preview = null }, title = { Text("Диагностика помощника") },
                     text = { Text(diagnostic) },
-                    confirmButton = { TextButton({ Telegram.send(diagnostic); preview = null }) { Text("Отправить в Telegram") } },
+                    confirmButton = { if (!AutoService.dryRun) TextButton({ Telegram.send(diagnostic); preview = null }) { Text("Отправить в Telegram") } },
                     dismissButton = { TextButton({ preview = null }) { Text("Закрыть") } })
             }
             Note("Включение: «Включить в настройках Android» → «Установленные» (или «Скачанные») приложения → «Рабство Яндекса — помощник». " +
@@ -901,7 +913,7 @@ private fun EndDialog(s: State, shift: Shift, close: () -> Unit) {
         Field("Окончание, ЧЧ:ММ", end, { end = it }, number = false)
         Field("Топливо фактически, ₽ (пусто — оставить план ${rub(st.fuel)})", fuel, { fuel = it })
         Field("Одометр на конец, км (необязательно)", odo, { odo = it })
-        Note("Итоговый отчёт, картинка с графиком смены и резервная копия уйдут в Telegram.")
+        if (!AutoService.dryRun) Note("Итоговый отчёт, картинка с графиком смены и резервная копия уйдут в Telegram.")
     }
 }
 
