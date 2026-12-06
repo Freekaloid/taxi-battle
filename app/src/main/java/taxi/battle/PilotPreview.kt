@@ -97,7 +97,7 @@ internal data class PilotCard(
     }
 }
 
-internal data class PilotAssessment(val card: PilotCard, val shift: Shift?, val epochs: Map<String,Long>?, val issues: List<String>) {
+internal data class PilotAssessment(val card: PilotCard, val shift: Shift?, val epochs: Map<String,Long>?, val issues: List<String>, val supplemental: List<PreviewField> = emptyList()) {
     fun order(id: Long): Order {
         check(issues.isEmpty())
         val c = requireNotNull(card.cost)
@@ -138,7 +138,8 @@ internal data class PilotAssessment(val card: PilotCard, val shift: Shift?, val 
             PreviewField("Повышенный спрос",money(x.surge),true), PreviewField("Режим дохода",money(x.modeFee),true),
             PreviewField("НДС",money(x.vat),true), PreviewField("Комиссия, %",x.commissionPct?.toString(),true),
             PreviewField("Базовая комиссия, %",x.commissionBasePct?.toString(),true), PreviewField("Баллы лояльности",x.loyaltyPts?.toString(),true)
-        )
+        ).let { base -> base.map { f -> if (f.value == null) supplemental.firstOrNull { it.name==f.name && it.value!=null } ?: f else f } +
+            supplemental.filter { it.value!=null && base.none { f -> f.name==it.name } } }
     }
 }
 internal data class PreviewField(val name: String, val value: String?, val doubtful: Boolean = false) {

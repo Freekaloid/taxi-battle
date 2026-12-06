@@ -1,8 +1,7 @@
 package taxi.battle
 
 internal enum class NavLabel(val caption: String) {
-    PROFILE("Профиль"), HISTORY("История заказов"), OFFLINE("Выйти на линию"),
-    OFFLINE_STATUS("Вы находитесь вне линии"), OFFLINE_SHORT("Вы не на линии"), COMPLETED("Завершён")
+    PROFILE("Профиль"), HISTORY("История заказов"), COMPLETED("Завершён")
 }
 internal enum class Evidence { ABSENT, OCR, ACCESSIBILITY, BOTH, AMBIGUOUS, CONFLICT, COVERED }
 internal data class NavNode(val label: NavLabel, val bounds: Bounds, val visible: Boolean, val enabled: Boolean,

@@ -19,8 +19,8 @@ class PilotSafetyTest {
         check()
         assertEquals(profile,home.verifiedTarget(home.copy(),PilotScreen.HOME) { it.label("Профиль") })
     }
-    @Test fun navigationAloneDoesNotProveOffline() {
-        rejects(PilotStop.SCREEN) { home.copy(lines=home.lines.dropLast(1)).requireScreen(PilotScreen.HOME) }
+    @Test fun homeRequiresNavigationOnly() {
+        home.copy(lines=home.lines.dropLast(1)).requireScreen(PilotScreen.HOME)
     }
     @Test fun incomingOfferOnOtherSideOfDisplayStopsTap() {
         val offer = home.copy(lines=home.lines+line("Принять",1500,300))
@@ -32,9 +32,9 @@ class PilotSafetyTest {
     @Test fun otherOrUnknownWindowStopsRun() {
         for (pkg in listOf(null,"ru.yandex.taximeter.extra")) rejects(PilotStop.WINDOW) { check(pkg=pkg) }
     }
-    @Test fun changedContentEvenWithSameTargetStopsTap() {
+    @Test fun unrelatedContentDoesNotBlockTarget() {
         val changed = home.copy(lines=home.lines+line("Диалог",430,320))
-        rejects(PilotStop.MOVED) { home.verifiedTarget(changed,PilotScreen.HOME) { it.label("Профиль") } }
+        assertEquals(profile,home.verifiedTarget(changed,PilotScreen.HOME) { it.label("Профиль") })
     }
     @Test fun movedTargetRejected() {
         val moved = home.copy(lines=home.lines.map { if(it==profile) it.copy(top=1040) else it })

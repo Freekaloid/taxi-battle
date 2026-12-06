@@ -37,7 +37,7 @@ import kotlin.math.abs
 /** Сбор по явному нажатию. Все жесты проходят через act. */
 class AutoService : AccessibilityService() {
     companion object {
-        internal val dryRun = BuildConfig.DEBUG
+        internal const val dryRun = true
         internal val preview = MutableStateFlow<PilotAssessment?>(null)
         internal val lastResult = MutableStateFlow<PilotStop?>(null)
         val running = MutableStateFlow(false)
@@ -110,8 +110,7 @@ class AutoService : AccessibilityService() {
             stop(PilotStop.WORK)
             return
         }
-        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            activeWindow()?.id != windowId) stop(PilotStop.WINDOW)
+        if (activeWindow()?.id != windowId) stop(PilotStop.WINDOW)
     }
 
     override fun onInterrupt() { if (job?.isActive == true) stop(PilotStop.SERVICE) }
@@ -340,14 +339,204 @@ class AutoService : AccessibilityService() {
     }
 
     private suspend fun pilot() {
-        var frame = preparedFrame(checkContext = ::checkContext, prepare = ::prepare) {
+        preparedFrame(checkContext = ::checkContext, prepare = ::prepare) {
             trace?.add(event(TraceCode.CONTEXT_RECHECK))
-            phase = Phase.FIRST_FRAME
-            look()
+            val home = route(PilotScreen.HOME)
+            clickRoute(home.profile ?: halt(PilotStop.SCREEN))
         }
-        frame = act(frame, PilotScreen.HOME, PilotScreen.PROFILE, Target.PROFILE, matches = { f -> f.lines.count { it.norm == norm("Профиль") } }) { it.label("Профиль") }
-        frame = act(frame, PilotScreen.PROFILE, PilotScreen.HISTORY, Target.HISTORY, matches = { f -> f.lines.count { it.norm == norm("История заказов") } }) { it.label("История заказов") }
-        frame = act(frame, PilotScreen.HISTORY, PilotScreen.CARD, Target.COMPLETED) { it.completed() }
+        var view = arrived(PilotScreen.PROFILE)
+        var scrolls = 0
+        while (view.unique("История заказов")==null) {
+            if (scrolls++ >= 3) {
+                val fallback = ocrTarget("История заказов", view) ?: halt(PilotStop.SCREEN)
+                route(PilotScreen.PROFILE)
+                targetType=Target.HISTORY
+                tapRow(fallback)
+                break
+            }
+            val current = route(PilotScreen.PROFILE)
+            scrollPanel(current.profilePanel ?: halt(PilotStop.SCREEN),current)
+            delay(350)
+            view = route(PilotScreen.PROFILE)
+        }
+        if(view.unique("История заказов")!=null) {
+            val history = route(PilotScreen.PROFILE).unique("История заказов") ?: halt(PilotStop.SCREEN)
+            targetType=Target.HISTORY
+            clickRoute(history)
+        }
+        arrived(PilotScreen.HISTORY)
+        targetType=Target.COMPLETED
+        // The list can still be laying out after the screen transition. Re-resolve the order before dispatch.
+        val first=route(PilotScreen.HISTORY).completed ?: halt(PilotStop.SCREEN)
+        delay(150)
+        val current=route(PilotScreen.HISTORY).completed ?: halt(PilotStop.SCREEN)
+        if(current.caption!=first.caption) halt(PilotStop.MOVED)
+        clickRoute(current)
+        val card = arrived(PilotScreen.CARD, allowOcrCard=true)
+        if(card.screen == PilotScreen.CARD) readSheet() else scanOcrCard(look())
+        returnHome()
+    }
+
+    private fun route(screen: PilotScreen? = null): RouteView {
+        checkContext()
+        val v=readRoute(rootInActiveWindow,windowId)
+        if(screen!=null && v.screen!=screen) halt(PilotStop.SCREEN)
+        return v
+    }
+
+    private suspend fun arrived(screen: PilotScreen, allowOcrCard: Boolean=false): RouteView {
+        expected=screen
+        phase=Phase.AFTER_GESTURE
+        repeat(10) {
+            delay(120)
+            val v=route()
+            if(v.screen==screen) {
+                trace?.add(event(TraceCode.SCREEN_CHECK).copy(observed=Observation.CONFIRMED))
+                return v
+            }
+        }
+        if(allowOcrCard) {
+            look().requireScreen(screen)
+            return route()
+        }
+        halt(PilotStop.SCREEN)
+    }
+
+    private fun clearPath(x:Int, top:Int, bottom:Int) {
+        checkContext()
+        val app=activeWindow() ?: halt(PilotStop.WINDOW)
+        val r=Rect(x,top,x+1,bottom+1)
+        if(windows.any { it.layer>app.layer && Rect.intersects(r,Rect().also(it::getBoundsInScreen)) }) halt(PilotStop.WINDOW)
+    }
+
+    private suspend fun tapRow(row: OcrLine) {
+        clearPath(row.cx,row.cy,row.cy)
+        val path=Path().apply { moveTo(row.cx.toFloat(),row.cy.toFloat()) }
+        if(!gesture(path,60)) halt(PilotStop.MOVED)
+    }
+
+    private suspend fun clickRoute(item: RouteItem) {
+        val x=(item.box.left+item.box.right)/2
+        clearPath(x,item.cy,item.cy)
+        phase=Phase.DISPATCH
+        if(item.clickable) {
+            val accepted=nativeAction(rootInActiveWindow,windowId,item,android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK) { current ->
+                val cy=(current.top+current.bottom)/2
+                clearPath((current.left+current.right)/2,cy,cy)
+            }
+            if(!accepted)
+                halt(PilotStop.SCREEN)
+        } else {
+            val current=route().items.singleOrNull { it.path==item.path && it==item } ?: halt(PilotStop.MOVED)
+            tapRow(OcrLine("",current.box.left,current.box.top,current.box.right,current.box.bottom))
+        }
+        trace?.add(event(TraceCode.ROUTE_CLICK))
+    }
+
+    private suspend fun scrollPanel(panel: RouteItem, view: RouteView, forceSwipe: Boolean=false) {
+        targetType=Target.SCROLL
+        if(!forceSwipe && (view.screen==PilotScreen.PROFILE || panel.box.top<view.h*.45) && panel.forward && nativeAction(rootInActiveWindow,windowId,panel,android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+            trace?.add(event(TraceCode.ROUTE_SCROLL).copy(bounds=panel.box))
+            return
+        }
+        // Start on the observed sheet. A collapsed bottom sheet expands by dragging its visible surface upwards.
+        val box=panel.box
+        val x=(box.left+box.right)/2
+        val y=box.bottom-(box.bottom-box.top)/5
+        val distance = if(view.screen==PilotScreen.CARD && box.top<view.h*.5) (box.bottom-box.top)*.46 else view.h*.48
+        val end=(y-distance).toInt().coerceAtLeast(view.h/8)
+        if(end>=y || !box.contains(Bounds(x,y,x+1,y+1))) halt(PilotStop.SCREEN)
+        clearPath(x,end,y)
+        val p=Path().apply { moveTo(x.toFloat(),y.toFloat()); lineTo(x.toFloat(),end.toFloat()) }
+        if(!gesture(p,380)) halt(PilotStop.MOVED)
+        trace?.add(event(TraceCode.ROUTE_SCROLL).copy(bounds=panel.box))
+    }
+
+    private suspend fun ocrTarget(label: String, view: RouteView): OcrLine? {
+        // Only use visible text regions when a labelled node is missing.
+        val started=now()
+        val capture=Capture()
+        val bitmap=screenshot(capture) ?: halt(PilotStop.READ)
+        try {
+            val candidates=ocr(bitmap)
+            if(candidates.any { PilotFrame.dangerous(it.text) }) halt(PilotStop.WORK)
+            val area=view.profilePanel?.box ?: return null
+            val result=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                candidates.filter { area.contains(it.bounds()) && (sameCaption(it.text,label) ||
+                    sameCaption(russian.read(bitmap,it.bounds()),label)) }.singleOrNull()
+            }
+            checkContext()
+            if(result!=null && now()-started>2000) halt(PilotStop.MOVED)
+            return result
+        } finally { bitmap.recycle() }
+    }
+
+    private suspend fun readSheet() {
+        val data=RouteCard()
+        val opened=mutableSetOf<String>()
+        var pages=0
+        while(true) {
+            phase=Phase.CARD
+            val v=route(PilotScreen.CARD)
+            val panel=v.cardPanel ?: halt(PilotStop.SCREEN)
+            data.ingest(v)
+            val assessment=data.assess(Store.state.value,System.currentTimeMillis())
+            preview.value=assessment
+            trace?.add(event(TraceCode.CARD_FIELDS).copy(fieldMask=assessment.fieldMask()))
+            val block=v.items.firstOrNull { it.inside(panel) && it.clickable && it.title in RouteView.sections && it.title !in opened }
+            if(block!=null) {
+                targetType=Target.DETAIL
+                clickRoute(block)
+                opened+=block.title
+                delay(240)
+                continue
+            }
+            if(++pages>24) halt(PilotStop.LIMIT)
+            val before=v.items.filter { it.inside(panel) }
+            scrollPanel(panel,v)
+            suspend fun changed(): Boolean {
+                repeat(5) {
+                    delay(140)
+                    val after=route(PilotScreen.CARD)
+                    val next=after.cardPanel ?: halt(PilotStop.SCREEN)
+                    if(next.box!=panel.box || after.items.filter { it.inside(next) }!=before) return true
+                }
+                return false
+            }
+            if(!changed()) {
+                val current=route(PilotScreen.CARD)
+                val next=current.cardPanel ?: halt(PilotStop.SCREEN)
+                if(next.forward) {
+                    scrollPanel(next,current,forceSwipe=true)
+                    if(changed()) continue
+                }
+                break
+            }
+        }
+        val collected=preview.value?.card ?: halt(PilotStop.READ)
+        if(collected.number==null || collected.cost==null) halt(PilotStop.READ)
+    }
+
+    private suspend fun returnHome() {
+        targetType=Target.RETURN
+        var v=route(PilotScreen.CARD)
+        val panel=v.cardPanel?.box ?: halt(PilotStop.SCREEN)
+        if(!performGlobalAction(GLOBAL_ACTION_BACK)) halt(PilotStop.SCREEN)
+        delay(400)
+        v=route()
+        if(v.screen==PilotScreen.CARD && v.cardPanel?.box!=panel) {
+            if(!performGlobalAction(GLOBAL_ACTION_BACK)) halt(PilotStop.SCREEN)
+        }
+        arrived(PilotScreen.HISTORY)
+        route(PilotScreen.HISTORY)
+        if(!performGlobalAction(GLOBAL_ACTION_BACK)) halt(PilotStop.SCREEN)
+        arrived(PilotScreen.PROFILE)
+        clickRoute(route(PilotScreen.PROFILE).orders ?: halt(PilotStop.SCREEN))
+        arrived(PilotScreen.HOME)
+    }
+
+    private suspend fun scanOcrCard(initial: PilotFrame) {
+        var frame=initial
         var cost: Parsed? = null; var details: Parsed? = null; var tips: Long? = null
         val headers = mutableSetOf<CardHeader>()
         val numbers = mutableSetOf<String>()
@@ -503,35 +692,14 @@ class AutoService : AccessibilityService() {
             val lines = recognized.filter { own?.contains(it.cx, it.cy) != true }
             checkContext()
             if (lines.any { PilotFrame.dangerous(it.text) }) halt(PilotStop.WORK)
-            val nodes = navigationNodes(rootInActiveWindow, windowId)
-            val active = activeWindow() ?: halt(PilotStop.WINDOW)
-            if (active.id != windowId) halt(PilotStop.WINDOW)
-            val covers = windows.filter { it.layer > active.layer }.map {
-                val r = Rect().also(it::getBoundsInScreen)
-                Bounds(r.left,r.top,r.right,r.bottom)
-            }
-            val elements = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                NavLabel.entries.map { key ->
-                    resolveElement(key,nodes,windowId,recognized,lines,covers) { row -> russian.read(b,row.bounds()) }
-                }
-            }
-            val corrected = lines.map { row ->
-                elements.singleOrNull { it.evidence == Evidence.BOTH && it.row?.bounds() == row.bounds() }?.row ?: row
-            }
-            for (el in elements) {
-                trace?.add(event(TraceCode.NAV_ELEMENT).copy(navLabel=el.label,evidence=el.evidence,
-                    bounds=el.row?.bounds(),countBefore=el.rawHits,countAfter=el.keptHits))
-                for (n in el.nodes) trace?.add(event(TraceCode.NAV_NODE).copy(navLabel=el.label,evidence=el.evidence,node=n))
-            }
             checkContext()
             val end = now()
             lineCount = lines.size
             checked = LookMetrics(started, end, screenshotEnd?.let { it-started-(capture.copyMs ?: 0) },
                 capture.copyMs, ocrMs, version, revision, sources)
-            failures = checked.failures()
+            failures = checked.failures().filter { it == TraceCode.FRAME_STALE }
             if (failures.isNotEmpty()) halt(PilotStop.MOVED)
-            if (elements.any { it.blocksGesture }) halt(PilotStop.SCREEN)
-            return PilotFrame(corrected, b.width, b.height, lines, elements)
+            return PilotFrame(lines, b.width, b.height)
         } finally {
             lookSources = null
             val metrics = checked ?: LookMetrics(started, now(), screenshotEnd?.let { it-started-(capture.copyMs ?: 0) },

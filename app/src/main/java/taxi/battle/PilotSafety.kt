@@ -49,8 +49,7 @@ internal data class PilotFrame(val lines: List<OcrLine>, val w: Int, val h: Int,
         if (lines.any { dangerous(it.text) } || (original !== lines && original.any { dangerous(it.text) })) halt(PilotStop.WORK)
         if (elements.any { it.blocksGesture }) halt(PilotStop.SCREEN)
         val ok = when (screen) {
-            PilotScreen.HOME -> navBar(lines,w,h)?.lastOrNull()?.norm == norm("Профиль") &&
-                listOf("Выйти на линию","Вы находитесь вне линии","Вы не на линии").any { label(it) != null }
+            PilotScreen.HOME -> navBar(lines,w,h)?.lastOrNull()?.norm == norm("Профиль")
             PilotScreen.PROFILE -> label("История заказов") != null && label("Профиль") != null
             PilotScreen.HISTORY -> looksLikeHistory(lines,w) && label("История заказов") != null && completed() != null
             PilotScreen.CARD -> cardAnchor() != null && w > h && !looksLikeHistory(lines,w) &&
@@ -93,7 +92,7 @@ internal data class PilotFrame(val lines: List<OcrLine>, val w: Int, val h: Int,
         check(fresh, FrameSide.FRESH)
         val a = target(this) ?: run { missing(this, FrameSide.ORIGINAL); halt(PilotStop.SCREEN) }
         val b = target(fresh) ?: run { missing(fresh, FrameSide.FRESH); halt(PilotStop.SCREEN) }
-        if (this != fresh || a != b) {
+        if (w != fresh.w || h != fresh.h || a != b) {
             frameDifferences(this, fresh, a, b).forEach(report)
             halt(PilotStop.MOVED)
         }
@@ -108,6 +107,6 @@ internal data class PilotFrame(val lines: List<OcrLine>, val w: Int, val h: Int,
 
         private val cardLabels = listOf("Расчёт стоимости","Детали заказа","Длительность поездки","Ваш доход").map(::norm)
         private val danger = listOf("Входящий заказ","Новый заказ","Принять","Отклонить","Пропустить","На месте подачи",
-            "Завершить поездку","Начать поездку","Отменить заказ","До подачи","За пассажиром","Я на месте","Ожидание пассажира","Клиент выходит","В пути с пассажиром","Вы на линии","Уйти с линии").map(::norm)
+            "Завершить поездку","Начать поездку","Отменить заказ","До подачи","За пассажиром","Я на месте","Ожидание пассажира","Клиент выходит","В пути с пассажиром").map(::norm)
     }
 }

@@ -3,7 +3,7 @@ package taxi.battle
 internal enum class Phase { START, PREPARE, FIRST_FRAME, VERIFY_FRAME, COMPARE, DISPATCH, AFTER_GESTURE, CARD }
 internal enum class Observation { CONFIRMED, UNCONFIRMED, DANGER }
 internal enum class FrameSide { ORIGINAL, FRESH, AFTER }
-internal enum class Target { PROFILE, HISTORY, COMPLETED, DETAIL, SCROLL }
+internal enum class Target { PROFILE, HISTORY, COMPLETED, DETAIL, SCROLL, RETURN }
 internal enum class Source { OWN, YANDEX, OTHER, UNKNOWN }
 internal fun sourceOf(pkg: CharSequence?, own: String): Source = when (pkg?.toString()) {
     null, "" -> Source.UNKNOWN
@@ -13,7 +13,7 @@ internal fun sourceOf(pkg: CharSequence?, own: String): Source = when (pkg?.toSt
 }
 
 internal enum class TraceCode {
-    NAV_ELEMENT, NAV_NODE, NAV_EVIDENCE_CHANGED, OVERLAY_MEASURED, PREPARE_START, OCR_WARMUP_START, OCR_CLIENT_READY, OCR_WARMUP_END, OVERLAY_STABLE, PREPARE_END, CONTEXT_RECHECK, PROTECTED_CAPTURE_START,
+    ROUTE_CLICK, ROUTE_SCROLL, CARD_FIELDS, NAV_ELEMENT, NAV_NODE, NAV_EVIDENCE_CHANGED, OVERLAY_MEASURED, PREPARE_START, OCR_WARMUP_START, OCR_CLIENT_READY, OCR_WARMUP_END, OVERLAY_STABLE, PREPARE_END, CONTEXT_RECHECK, PROTECTED_CAPTURE_START,
     START, END, ACCESSIBILITY, OVERLAY_BEFORE, LABEL_UPDATED, OVERLAY_LAYOUT, LOOK,
     REVISION_CHANGED, FRAME_STALE, FRAME_SIZE_CHANGED, LINE_ORDER_CHANGED, LINE_COUNT_CHANGED,
     TARGET_TEXT_CHANGED, TARGET_BOUNDS_CHANGED, OTHER_TEXT_CHANGED, OTHER_BOUNDS_CHANGED,
@@ -53,7 +53,7 @@ internal data class TraceEvent(val code: TraceCode, val time: Long, val phase: P
     val ownOverlay: Boolean? = null, val revision: Long? = null, val duringOcr: Boolean? = null, val bounds: Bounds? = null,
     val delta: Bounds? = null, val countBefore: Int? = null, val countAfter: Int? = null,
     val navLabel: NavLabel? = null, val evidence: Evidence? = null, val node: NavNode? = null,
-    val buttonState: ButtonState? = null, val durationMs: Long? = null, val sent: Boolean? = null, val callback: Callback? = null) {
+    val buttonState: ButtonState? = null, val durationMs: Long? = null, val fieldMask: Long? = null, val sent: Boolean? = null, val callback: Callback? = null) {
     fun render() = buildString {
         append("$time мс · $phase/$target · $code")
         screen?.let { append(" · ожидается=$it") }
@@ -63,6 +63,7 @@ internal data class TraceEvent(val code: TraceCode, val time: Long, val phase: P
         look?.let { append(" · начало=${it.start} конец=${it.end} всего=${it.duration} снимок=${it.captureMs ?: "—"} копия=${it.copyMs ?: "—"} OCR=${it.ocrMs ?: "—"} мс rev=${it.revStart}→${it.revEnd} событий=${it.events} источники=${it.sources} >2000=${it.stale}") }
         source?.let { append(" · $it overlay=$ownOverlay тип=$eventType uptime=$eventUptime rev=${revision?.minus(1)}→$revision OCR=$duringOcr") }
         buttonState?.let { append(" · кнопка=$it") }
+        fieldMask?.let { append(" · поля=$it") }
         durationMs?.let { append(" · длительность=$it мс") }
         navLabel?.let { append(" · элемент=$it источник=$evidence") }
         node?.let { append(" · узел=${it.bounds} виден=${it.visible} включён=${it.enabled} нажатие=${it.clickable} текст=${it.fromText} описание=${it.fromDescription} id=${it.hasId}") }

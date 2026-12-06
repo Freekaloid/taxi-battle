@@ -847,7 +847,7 @@ private fun SettingsTab(s: State) {
                     ctx.startActivity(Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
             }
-            Note("Требуется Android 11 или новее. Для испытания остановитесь и выйдите с линии в Яндекс Про. Оставьте смену учёта открытой. На главном экране нажмите плавающую кнопку. Повторное нажатие останавливает сбор. После остановки или завершения вернитесь вручную.")
+            Note("Требуется Android 11 или новее. Выберите подходящий момент для сбора. Оставьте смену учёта открытой. На главном экране нажмите плавающую кнопку. Повторное нажатие останавливает сбор. После успешного сбора помощник вернётся на главный экран. При остановке вернитесь вручную.")
             var sequence by remember { mutableStateOf<String?>(null) }
             Secondary("Последовательность последнего запуска") {
                 sequence = ctx.getSharedPreferences("pilot_trace", android.content.Context.MODE_PRIVATE)
