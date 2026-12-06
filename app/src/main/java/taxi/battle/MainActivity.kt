@@ -848,6 +848,16 @@ private fun SettingsTab(s: State) {
                 }
             }
             Note("Требуется Android 11 или новее. Для испытания остановитесь и выйдите с линии в Яндекс Про. Оставьте смену учёта открытой. На главном экране нажмите плавающую кнопку. Повторное нажатие останавливает сбор. После остановки или завершения вернитесь вручную.")
+            var sequence by remember { mutableStateOf<String?>(null) }
+            Secondary("Последовательность последнего запуска") {
+                sequence = ctx.getSharedPreferences("pilot_trace", android.content.Context.MODE_PRIVATE)
+                    .getString("last", null) ?: "Завершённых запусков с подробной диагностикой пока нет."
+            }
+            sequence?.let {
+                AlertDialog(onDismissRequest = { sequence = null }, title = { Text("Последний запуск помощника") },
+                    text = { Text(it, Modifier.verticalScroll(rememberScrollState())) },
+                    confirmButton = { TextButton({ sequence = null }) { Text("Закрыть") } })
+            }
             var preview by remember { mutableStateOf<String?>(null) }
             Secondary("Проверить диагностику помощника") {
                 preview = if (AutoService.dryRun) PilotStop.diagnostic(outcome?.name) else PilotStop.diagnostic(ctx.getSharedPreferences("pilot_status", android.content.Context.MODE_PRIVATE).getString("last", null))

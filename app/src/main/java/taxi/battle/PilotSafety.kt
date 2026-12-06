@@ -58,12 +58,42 @@ internal data class PilotFrame(val lines: List<OcrLine>, val w: Int, val h: Int)
         if (!ok) halt(PilotStop.SCREEN)
     }
 
-    fun verifiedTarget(fresh: PilotFrame, screen: PilotScreen, target: (PilotFrame) -> OcrLine?): OcrLine {
-        requireScreen(screen)
-        fresh.requireScreen(screen)
-        val a = target(this) ?: halt(PilotStop.SCREEN)
-        val b = target(fresh) ?: halt(PilotStop.SCREEN)
-        if (this != fresh || a != b) halt(PilotStop.MOVED)
+    fun observeScreen(screen: PilotScreen, side: FrameSide, report: (Difference) -> Unit) {
+        try {
+            requireScreen(screen)
+        } catch (e: Halt) {
+            val state = if (e.causeCode == PilotStop.WORK) Observation.DANGER else Observation.UNCONFIRMED
+            report(Difference(TraceCode.SCREEN_CHECK, side = side, observed = state))
+            throw e
+        }
+        report(Difference(TraceCode.SCREEN_CHECK, side = side, observed = Observation.CONFIRMED))
+    }
+
+    fun verifiedTarget(fresh: PilotFrame, screen: PilotScreen,
+                       matches: (PilotFrame) -> Int = { 0 },
+                       report: (Difference) -> Unit = {},
+                       target: (PilotFrame) -> OcrLine?): OcrLine {
+        fun missing(frame: PilotFrame, side: FrameSide) {
+            val reason = if (matches(frame) > 1) TraceCode.TARGET_AMBIGUOUS else TraceCode.TARGET_MISSING
+            report(Difference(reason, side = side))
+            val old = if (side == FrameSide.FRESH) target(this) else null
+            if (old != null && frame.lines.any { it.bounds() == old.bounds() && it.text != old.text })
+                report(Difference(TraceCode.TARGET_TEXT_CHANGED, side = side))
+        }
+        fun check(frame: PilotFrame, side: FrameSide) {
+            try { frame.observeScreen(screen, side, report) } catch (e: Halt) {
+                if (e.causeCode == PilotStop.SCREEN && target(frame) == null) missing(frame, side)
+                throw e
+            }
+        }
+        check(this, FrameSide.ORIGINAL)
+        check(fresh, FrameSide.FRESH)
+        val a = target(this) ?: run { missing(this, FrameSide.ORIGINAL); halt(PilotStop.SCREEN) }
+        val b = target(fresh) ?: run { missing(fresh, FrameSide.FRESH); halt(PilotStop.SCREEN) }
+        if (this != fresh || a != b) {
+            frameDifferences(this, fresh, a, b).forEach(report)
+            halt(PilotStop.MOVED)
+        }
         return b
     }
 

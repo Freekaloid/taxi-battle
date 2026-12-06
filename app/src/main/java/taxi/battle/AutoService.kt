@@ -54,6 +54,27 @@ class AutoService : AccessibilityService() {
     private var windowId = -1
     private var revision = 0L
 
+    private var trace: PilotTrace? = null
+    private var phase = Phase.START
+    private var targetType = Target.PROFILE
+    private var expected = PilotScreen.HOME
+    private var buttonWindowId: Int? = null
+    private var lookSources: MutableSet<Source>? = null
+    private var duringOcr = false
+    private var awaitingLabelLayout = false
+    private var overlayBefore: Bounds? = null
+    private fun now() = SystemClock.elapsedRealtime()
+    private fun event(code: TraceCode) = TraceEvent(code, now(), phase, targetType, expected)
+    private fun bounds(v: View): Bounds {
+        val xy = IntArray(2)
+        v.getLocationOnScreen(xy)
+        return Bounds(xy[0], xy[1], xy[0]+v.width, xy[1]+v.height)
+    }
+    private fun conflict(code: TraceCode): Nothing {
+        trace?.add(event(code))
+        halt(PilotStop.MOVED)
+    }
+
     override fun onServiceConnected() {
         if (Build.VERSION.SDK_INT < 30) {
             toast(PilotStop.API.reason, true)
@@ -74,6 +95,11 @@ class AutoService : AccessibilityService() {
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
         if (job?.isActive != true || e == null) return
         revision++
+        val source = sourceOf(e.packageName, packageName)
+        lookSources?.add(source)
+        trace?.add(event(TraceCode.ACCESSIBILITY).copy(source = source,
+            ownOverlay = overlayMatch(e.windowId, buttonWindowId),
+            eventType = e.eventType, eventUptime = e.eventTime, revision = revision, duringOcr = duringOcr))
         if (e.packageName?.toString() == YP && e.text.any { PilotFrame.dangerous(it.toString()) }) {
             stop(PilotStop.WORK)
             return
@@ -131,6 +157,17 @@ class AutoService : AccessibilityService() {
                 addView(TextView(context).apply { text = "Готов"; textSize = 12f; setTextColor(INK.toArgb()) }.also { subtitle = it })
             })
         }
+        v.viewTreeObserver.addOnGlobalLayoutListener {
+            val previous = overlayBefore
+            if (previous != null) {
+                val current = bounds(v)
+                if (awaitingLabelLayout || current != previous) {
+                    trace?.add(event(TraceCode.OVERLAY_LAYOUT).copy(bounds = current, delta = current - previous))
+                    overlayBefore = current
+                    awaitingLabelLayout = false
+                }
+            }
+        }
         var downX = 0f; var downY = 0f; var startX = 0; var startY = 0; var moved = false; var stoppedOnDown = false
         v.setOnTouchListener { _, ev ->
             when (ev.action) {
@@ -153,6 +190,7 @@ class AutoService : AccessibilityService() {
     }
 
     private fun result(code: PilotStop) {
+        trace?.add(event(TraceCode.END).copy(stop = code))
         lastResult.value = code
         if (!dryRun) getSharedPreferences("pilot_status", MODE_PRIVATE).edit().putString("last", code.name).apply()
         subtitle?.text = when (code) {
@@ -165,11 +203,26 @@ class AutoService : AccessibilityService() {
 
     private fun autopilot() {
         if (job?.isCompleted == false || !run.begin(SystemClock.elapsedRealtime())) return
+        trace = PilotTrace()
+        phase = Phase.START
+        targetType = Target.PROFILE
+        expected = PilotScreen.HOME
+        trace?.add(event(TraceCode.START))
+        buttonWindowId = button?.createAccessibilityNodeInfo()?.let { node ->
+            try { node.windowId } finally {
+                @Suppress("DEPRECATION")
+                node.recycle()
+            }
+        }
+        overlayBefore = button?.let(::bounds)
+        trace?.add(event(TraceCode.OVERLAY_BEFORE).copy(bounds = overlayBefore))
         preview.value = null
         lastResult.value = null
         shiftId = Store.state.value.active?.id
         windowId = activeWindow()?.id ?: -1
+        awaitingLabelLayout = true
         subtitle?.text = "Сбор · нажмите для остановки"
+        trace?.add(event(TraceCode.LABEL_UPDATED))
         job = scope.launch {
             try {
                 checkContext()
@@ -181,15 +234,21 @@ class AutoService : AccessibilityService() {
                 throw e
             } catch (e: Exception) {
                 result(PilotStop.ERROR)
-            } finally { run.end() }
+            } finally {
+                run.end()
+                trace?.let { getSharedPreferences("pilot_trace", MODE_PRIVATE).edit().putString("last", it.render()).apply() }
+                trace = null
+                overlayBefore = null
+            }
         }
     }
 
     private suspend fun pilot() {
+        phase = Phase.FIRST_FRAME
         var frame = look()
-        frame = act(frame, PilotScreen.HOME, PilotScreen.PROFILE) { it.label("Профиль") }
-        frame = act(frame, PilotScreen.PROFILE, PilotScreen.HISTORY) { it.label("История заказов") }
-        frame = act(frame, PilotScreen.HISTORY, PilotScreen.CARD) { it.completed() }
+        frame = act(frame, PilotScreen.HOME, PilotScreen.PROFILE, Target.PROFILE, matches = { f -> f.lines.count { it.norm == norm("Профиль") } }) { it.label("Профиль") }
+        frame = act(frame, PilotScreen.PROFILE, PilotScreen.HISTORY, Target.HISTORY, matches = { f -> f.lines.count { it.norm == norm("История заказов") } }) { it.label("История заказов") }
+        frame = act(frame, PilotScreen.HISTORY, PilotScreen.CARD, Target.COMPLETED) { it.completed() }
         var cost: Parsed? = null; var details: Parsed? = null; var tips: Long? = null
         val headers = mutableSetOf<CardHeader>()
         val numbers = mutableSetOf<String>()
@@ -201,6 +260,7 @@ class AutoService : AccessibilityService() {
         var scrolls = 0
         var pastMeters = false
         while (true) {
+            phase = Phase.CARD
             val s = frame
             val left = s.left
             val costBefore = cost
@@ -217,7 +277,7 @@ class AutoService : AccessibilityService() {
                 val cc = collapsedCost(left, s.w, s.h)
                 if (cc != null) {
                     if (cost?.cost?.let { it.fare != cc.first.fare || it.total != cc.first.total } == true)
-                        halt(PilotStop.MOVED)
+                        conflict(TraceCode.COST_CONFLICT)
                     cost = Parsed(cc.first, null)
                     tips = cc.second
                 } else if (cost == null && p.cost != null) cost = Parsed(p.cost, null)
@@ -226,7 +286,7 @@ class AutoService : AccessibilityService() {
             val d = p.details
             if (d != null) {
                 val o = details?.details
-                if (o != null && o.number != d.number) halt(PilotStop.MOVED)
+                if (o != null && o.number != d.number) conflict(TraceCode.NUMBER_CONFLICT)
                 details = Parsed(null, if (o == null) d else o.copy(tariff = o.tariff ?: d.tariff, meters = o.meters ?: d.meters, durationSec = o.durationSec ?: d.durationSec, payment = o.payment ?: d.payment))
             }
             // Баллы: лояльность — строка выше «Расчёта стоимости» (у «Ваш доход»); узнаём по месту, подпись OCR читает ненадёжно.
@@ -234,7 +294,7 @@ class AutoService : AccessibilityService() {
             val sc = scanCard(left, s.h)
             scan += sc.copy(priority = null, loyalty = if (costBefore == null) sc.priority ?: sc.loyalty else null)
             verifiedTimeline(left, s.w)?.let { latest ->
-                if (stages != null && latest != stages) halt(PilotStop.MOVED)
+                if (stages != null && latest != stages) conflict(TraceCode.TIMELINE_CONFLICT)
                 stages = latest
             }
             fun assessment(): PilotAssessment {
@@ -258,7 +318,9 @@ class AutoService : AccessibilityService() {
                     if (opened.size >= 12) halt(PilotStop.LIMIT)
                     val key = rowKey(row, left)
                     opened += key
-                    frame = act(frame, PilotScreen.CARD, PilotScreen.CARD) { f ->
+                    frame = act(frame, PilotScreen.CARD, PilotScreen.CARD, Target.DETAIL, matches = { f ->
+                        collapsedRows(f.left, f.w, f.h).count { rowKey(it, f.left) == key }
+                    }) { f ->
                         collapsedRows(f.left, f.w, f.h).singleOrNull { rowKey(it, f.left) == key }
                     }
                     continue
@@ -278,7 +340,7 @@ class AutoService : AccessibilityService() {
                 pastMeters = true
             }
             if (++scrolls > 8) halt(PilotStop.LIMIT)
-            frame = act(frame, PilotScreen.CARD, PilotScreen.CARD, scroll = true) { it.cardAnchor() }
+            frame = act(frame, PilotScreen.CARD, PilotScreen.CARD, Target.SCROLL, scroll = true) { it.cardAnchor() }
         }
         checkContext()
         val assessed = preview.value ?: halt(PilotStop.READ)
@@ -309,40 +371,71 @@ class AutoService : AccessibilityService() {
 
     // ---------- Глаза и руки ----------
 
+    private class Capture {
+        var copyMs: Long? = null
+    }
+
     private suspend fun look(): PilotFrame {
         checkContext()
         val version = revision
-        val started = SystemClock.elapsedRealtime()
-        val b = screenshot() ?: halt(PilotStop.READ)
+        val started = now()
+        val sources = mutableSetOf<Source>()
+        lookSources = sources
+        val capture = Capture()
+        var bitmap: Bitmap? = null
+        var screenshotEnd: Long? = null
+        var ocrMs: Long? = null
+        var checked: LookMetrics? = null
+        var lineCount: Int? = null
+        var failures = emptyList<TraceCode>()
         try {
+            val b = try { screenshot(capture) } finally { screenshotEnd = now() } ?: halt(PilotStop.READ)
+            bitmap = b
             checkContext()
             val own = button?.let { v ->
                 val xy = IntArray(2)
                 v.getLocationOnScreen(xy)
                 Rect(xy[0], xy[1], xy[0]+v.width, xy[1]+v.height)
             }
-            val lines = ocr(b).filter { own?.contains(it.cx, it.cy) != true }
+            val ocrStart = now()
+            duringOcr = true
+            val recognized = try { ocr(b) } finally { ocrMs = now() - ocrStart; duringOcr = false }
+            val lines = recognized.filter { own?.contains(it.cx, it.cy) != true }
             checkContext()
-            if (version != revision || SystemClock.elapsedRealtime() - started > 2000) halt(PilotStop.MOVED)
+            val end = now()
+            lineCount = lines.size
+            checked = LookMetrics(started, end, screenshotEnd?.let { it-started-(capture.copyMs ?: 0) },
+                capture.copyMs, ocrMs, version, revision, sources)
+            failures = checked.failures()
+            if (failures.isNotEmpty()) halt(PilotStop.MOVED)
             return PilotFrame(lines, b.width, b.height)
-        } finally { b.recycle() }
+        } finally {
+            lookSources = null
+            val metrics = checked ?: LookMetrics(started, now(), screenshotEnd?.let { it-started-(capture.copyMs ?: 0) },
+                capture.copyMs, ocrMs, version, revision, sources)
+            trace?.add(event(TraceCode.LOOK).copy(look = metrics, countBefore = lineCount, countAfter = lineCount))
+            failures.forEach { trace?.add(event(it)) }
+            bitmap?.recycle()
+        }
     }
 
     /** Снимок экрана; Android не даёт снимать чаще ~3 раз в секунду — при отказе одна повторная попытка. */
-    private suspend fun screenshot(): Bitmap? {
+    private suspend fun screenshot(capture: Capture): Bitmap? {
         delay(150)
-        return shot() ?: run { delay(400); shot() }
+        return shot(capture) ?: run { delay(400); shot(capture) }
     }
 
-    private suspend fun shot(): Bitmap? = withTimeoutOrNull(3_000) {
+    private suspend fun shot(capture: Capture): Bitmap? = withTimeoutOrNull(3_000) {
         if (Build.VERSION.SDK_INT < 30) halt(PilotStop.API)
         checkContext()
         suspendCancellableCoroutine { c ->
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                 override fun onSuccess(r: ScreenshotResult) {
+                    val copyStart = now()
                     val bmp = r.hardwareBuffer.use { hb ->
                         if (c.isActive) Bitmap.wrapHardwareBuffer(hb, r.colorSpace)?.copy(Bitmap.Config.ARGB_8888, false) else null
                     }
+                    if (c.isActive) capture.copyMs = (capture.copyMs ?: 0) + now() - copyStart
                     if (c.isActive) c.resume(bmp) else bmp?.recycle()
                 }
                 override fun onFailure(code: Int) = c.resume(null)
@@ -361,9 +454,17 @@ class AutoService : AccessibilityService() {
     }
 
     private suspend fun act(before: PilotFrame, from: PilotScreen, to: PilotScreen,
+                            type: Target, matches: (PilotFrame) -> Int = { 0 },
                             scroll: Boolean = false, target: (PilotFrame) -> OcrLine?): PilotFrame {
+        targetType = type
+        expected = from
+        phase = Phase.VERIFY_FRAME
         val fresh = look()
-        val row = before.verifiedTarget(fresh, from, target)
+        phase = Phase.COMPARE
+        val row = before.verifiedTarget(fresh, from, matches, { diff ->
+            trace?.add(event(diff.code).copy(side = diff.side, observed = diff.observed, bounds = diff.bounds, delta = diff.delta,
+                countBefore = before.lines.size, countAfter = fresh.lines.size))
+        }, target)
         val x = row.cx.toFloat()
         val y = row.cy.toFloat()
         val end = if (scroll) y - fresh.h * 0.18f else y
@@ -374,24 +475,35 @@ class AutoService : AccessibilityService() {
                 Rect.intersects(corridor, Rect().also(w::getBoundsInScreen)) }) halt(PilotStop.WINDOW)
         val path = Path().apply { moveTo(x, y); if (scroll) lineTo(x, end) }
         checkContext()
+        phase = Phase.DISPATCH
         if (!gesture(path, if (scroll) 300 else 60)) halt(PilotStop.MOVED)
+        phase = Phase.AFTER_GESTURE
+        expected = to
         delay(400)
         val after = look()
-        after.requireScreen(to)
+        after.observeScreen(to, FrameSide.AFTER) { diff ->
+            trace?.add(event(diff.code).copy(side = diff.side, observed = diff.observed))
+        }
         if (after == fresh) halt(PilotStop.STALLED)
         return after
     }
 
     private suspend fun gesture(p: Path, ms: Long): Boolean {
         checkContext()
-        return withTimeoutOrNull(ms + 3_000) { suspendCancellableCoroutine { c ->
+        var accepted = false
+        val callback = withTimeoutOrNull(ms + 3_000) { suspendCancellableCoroutine { c ->
             val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(p, 0, ms)).build()
             val ok = dispatchGesture(g, object : GestureResultCallback() {
-                override fun onCompleted(d: GestureDescription?) = c.resume(true)
-                override fun onCancelled(d: GestureDescription?) = c.resume(false)
+                override fun onCompleted(d: GestureDescription?) = c.resume(Callback.COMPLETED)
+                override fun onCancelled(d: GestureDescription?) = c.resume(Callback.CANCELLED)
             }, null)
-            if (!ok) c.resume(false)
-        } } ?: false
+            accepted = ok
+            if (ok) trace?.add(event(TraceCode.GESTURE_ACCEPTED).copy(sent = true, callback = Callback.NONE))
+            else c.resume(Callback.NONE)
+        } } ?: Callback.NONE
+        val outcome = gestureOutcome(accepted, callback)
+        trace?.add(event(outcome).copy(sent = accepted, callback = callback))
+        return outcome == TraceCode.GESTURE_COMPLETED
     }
 
 }
