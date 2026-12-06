@@ -45,7 +45,11 @@ class AutoService : AccessibilityService() {
     }
 
     private val scope = MainScope()
-    private val recognizer by lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private val client = lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
+    private val recognizer by client
+    private var lastOverlayActivity = 0L
+    private val measuredSizes = mutableMapOf<ButtonState, ButtonSize>()
+    private var buttonState = ButtonState.READY
     private var button: View? = null
     private var subtitle: TextView? = null
     private var job: Job? = null
@@ -96,6 +100,7 @@ class AutoService : AccessibilityService() {
         if (job?.isActive != true || e == null) return
         revision++
         val source = sourceOf(e.packageName, packageName)
+        if (source == Source.OWN) lastOverlayActivity = now()
         lookSources?.add(source)
         trace?.add(event(TraceCode.ACCESSIBILITY).copy(source = source,
             ownOverlay = overlayMatch(e.windowId, buttonWindowId),
@@ -113,6 +118,7 @@ class AutoService : AccessibilityService() {
     override fun onDestroy() {
         running.value = false
         scope.cancel()
+        if (client.isInitialized()) recognizer.close()
         button?.let { runCatching { wm().removeView(it) } }
         button = null
         super.onDestroy()
@@ -157,11 +163,28 @@ class AutoService : AccessibilityService() {
                 addView(TextView(context).apply { text = "Готов"; textSize = 12f; setTextColor(INK.toArgb()) }.also { subtitle = it })
             })
         }
+        val natural = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        val size = fixedButtonSize { state ->
+            subtitle?.text = state.label
+            v.measure(natural, natural)
+            ButtonSize(v.measuredWidth, v.measuredHeight)
+        }
+        lp.width = size.width
+        lp.height = size.height
+        val widthSpec = View.MeasureSpec.makeMeasureSpec(size.width, View.MeasureSpec.EXACTLY)
+        val heightSpec = View.MeasureSpec.makeMeasureSpec(size.height, View.MeasureSpec.EXACTLY)
+        for (state in ButtonState.entries) {
+            subtitle?.text = state.label
+            v.measure(widthSpec, heightSpec)
+            measuredSizes[state] = ButtonSize(v.measuredWidth, v.measuredHeight)
+        }
+        subtitle?.text = ButtonState.READY.label
         v.viewTreeObserver.addOnGlobalLayoutListener {
             val previous = overlayBefore
             if (previous != null) {
                 val current = bounds(v)
                 if (awaitingLabelLayout || current != previous) {
+                    lastOverlayActivity = now()
                     trace?.add(event(TraceCode.OVERLAY_LAYOUT).copy(bounds = current, delta = current - previous))
                     overlayBefore = current
                     awaitingLabelLayout = false
@@ -189,15 +212,24 @@ class AutoService : AccessibilityService() {
         runCatching { wm().addView(v, lp); button = v }.onFailure { toast("Не удалось показать кнопку: $it") }
     }
 
+    private fun label(state: ButtonState) {
+        buttonState = state
+        awaitingLabelLayout = true
+        lastOverlayActivity = now()
+        subtitle?.text = state.label
+        trace?.add(event(TraceCode.LABEL_UPDATED).copy(buttonState = state, bounds = button?.let(::bounds)))
+    }
+
     private fun result(code: PilotStop) {
-        trace?.add(event(TraceCode.END).copy(stop = code))
+
         lastResult.value = code
         if (!dryRun) getSharedPreferences("pilot_status", MODE_PRIVATE).edit().putString("last", code.name).apply()
-        subtitle?.text = when (code) {
-            PilotStop.DONE -> "Успешно завершено"
-            PilotStop.ERROR -> "Ошибка"
-            else -> "Остановлено"
-        }
+        label(when (code) {
+            PilotStop.DONE -> ButtonState.SUCCESS
+            PilotStop.ERROR, PilotStop.OCR_INIT -> ButtonState.ERROR
+            else -> ButtonState.STOPPED
+        })
+        trace?.add(event(TraceCode.END).copy(stop = code, buttonState = buttonState, bounds = button?.let(::bounds)))
         toast(code.reason)
     }
 
@@ -208,6 +240,10 @@ class AutoService : AccessibilityService() {
         targetType = Target.PROFILE
         expected = PilotScreen.HOME
         trace?.add(event(TraceCode.START))
+        for ((state, size) in measuredSizes) {
+            trace?.add(event(TraceCode.OVERLAY_MEASURED).copy(buttonState = state,
+                bounds = Bounds(0, 0, size.width, size.height)))
+        }
         buttonWindowId = button?.createAccessibilityNodeInfo()?.let { node ->
             try { node.windowId } finally {
                 @Suppress("DEPRECATION")
@@ -215,14 +251,11 @@ class AutoService : AccessibilityService() {
             }
         }
         overlayBefore = button?.let(::bounds)
-        trace?.add(event(TraceCode.OVERLAY_BEFORE).copy(bounds = overlayBefore))
+        trace?.add(event(TraceCode.OVERLAY_BEFORE).copy(bounds = overlayBefore, buttonState = buttonState))
         preview.value = null
         lastResult.value = null
         shiftId = Store.state.value.active?.id
         windowId = activeWindow()?.id ?: -1
-        awaitingLabelLayout = true
-        subtitle?.text = "Сбор · нажмите для остановки"
-        trace?.add(event(TraceCode.LABEL_UPDATED))
         job = scope.launch {
             try {
                 checkContext()
@@ -243,9 +276,72 @@ class AutoService : AccessibilityService() {
         }
     }
 
+    private suspend fun prepare() {
+        phase = Phase.PREPARE
+        val started = now()
+        trace?.add(event(TraceCode.PREPARE_START))
+        label(ButtonState.PREPARING)
+        val warmStart = now()
+        trace?.add(event(TraceCode.OCR_WARMUP_START))
+        val ok = try {
+            val reader = recognizer
+            trace?.add(event(TraceCode.OCR_CLIENT_READY).copy(durationMs = now() - warmStart))
+            val image = Bitmap.createBitmap(256, 96, Bitmap.Config.ARGB_8888)
+            image.eraseColor(android.graphics.Color.WHITE)
+            android.graphics.Canvas(image).drawText("TEST", 16f, 64f,
+                android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 42f })
+            // ML Kit may finish after cancellation. Release its input in the task callback.
+            suspendCancellableCoroutine<Boolean> { c ->
+                try {
+                    reader.process(InputImage.fromBitmap(image, 0)).addOnCompleteListener { task ->
+                        image.recycle()
+                        if (c.isActive) c.resume(task.isSuccessful)
+                    }
+                } catch (e: Exception) {
+                    image.recycle()
+                    throw e
+                }
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+        catch (_: Exception) { false }
+        trace?.add(event(TraceCode.OCR_WARMUP_END).copy(durationMs = now() - warmStart))
+        if (!ok) halt(PilotStop.OCR_INIT)
+        checkContext()
+        label(ButtonState.COLLECTING)
+        val view = button ?: halt(PilotStop.SERVICE)
+        suspendCancellableCoroutine<Unit> { c ->
+            val listener = object : android.view.ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    view.viewTreeObserver.removeOnPreDrawListener(this)
+                    if (c.isActive) c.resume(Unit)
+                    return true
+                }
+            }
+            view.viewTreeObserver.addOnPreDrawListener(listener)
+            c.invokeOnCancellation {
+                view.post { if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnPreDrawListener(listener) }
+            }
+            view.invalidate()
+        }
+        var previous = bounds(view)
+        lastOverlayActivity = now()
+        do {
+            delay(40)
+            checkContext()
+            val current = bounds(view)
+            if (current != previous) lastOverlayActivity = now()
+            previous = current
+        } while (now() - lastOverlayActivity < 400 || view.isLayoutRequested)
+        trace?.add(event(TraceCode.OVERLAY_STABLE).copy(bounds = previous, buttonState = buttonState))
+        trace?.add(event(TraceCode.PREPARE_END).copy(durationMs = now() - started))
+    }
+
     private suspend fun pilot() {
-        phase = Phase.FIRST_FRAME
-        var frame = look()
+        var frame = preparedFrame(checkContext = ::checkContext, prepare = ::prepare) {
+            trace?.add(event(TraceCode.CONTEXT_RECHECK))
+            phase = Phase.FIRST_FRAME
+            look()
+        }
         frame = act(frame, PilotScreen.HOME, PilotScreen.PROFILE, Target.PROFILE, matches = { f -> f.lines.count { it.norm == norm("Профиль") } }) { it.label("Профиль") }
         frame = act(frame, PilotScreen.PROFILE, PilotScreen.HISTORY, Target.HISTORY, matches = { f -> f.lines.count { it.norm == norm("История заказов") } }) { it.label("История заказов") }
         frame = act(frame, PilotScreen.HISTORY, PilotScreen.CARD, Target.COMPLETED) { it.completed() }
@@ -379,6 +475,7 @@ class AutoService : AccessibilityService() {
         checkContext()
         val version = revision
         val started = now()
+        trace?.add(event(TraceCode.PROTECTED_CAPTURE_START))
         val sources = mutableSetOf<Source>()
         lookSources = sources
         val capture = Capture()

@@ -1,6 +1,7 @@
 package taxi.battle
 
 internal enum class PilotStop(val reason: String) {
+    PREPARE_TIMEOUT("Истекло время подготовки"), OCR_INIT("Не удалось подготовить OCR"),
     API("Требуется Android 11 или новее"), SERVICE("Служба недоступна"),
     SHIFT("Требуется активная смена учёта"), WINDOW("Изменилось активное окно"),
     WORK("Обнаружены признаки работы на линии"), SCREEN("Экран или элемент не подтверждён"),
