@@ -230,6 +230,11 @@ private fun ShiftPane(s: State, shift: Shift, now: Long, open: (Dlg) -> Unit) {
             }
             Note("Выручка ${rub(st.gross)} · топливо ${rub(st.fuel)}" + (if (st.fuelActual) "" else " (план)") + (if (st.buyCost > 0) " · смена ${rub(st.buyCost)}" else "") + (if (st.otherCosts > 0) " · прочие расходы ${rub(st.otherCosts)}" else ""))
 
+            fun knownAmounts(values: List<Long?>): String {
+                val known = values.filterNotNull()
+                return if(known.isEmpty()) "—" else rubK(known.sum()) + if(known.size < values.size) " (частично)" else ""
+            }
+            Note("Сервис ${rubK(st.service)} · парк ${rubK(st.park)} · налог ${knownAmounts(os.map { it.tax })} · чаевые по заказам ${knownAmounts(os.map { it.tips })}")
             val status = when { st.timeSuspect -> "Проверьте время начала смены"; fc == null -> "Мало данных для прогноза"; fc.onTrack -> "Идём по плану"; else -> "Отстаём от плана" }
             Panel(if (fc?.onTrack == true) GOOD else WARN) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -849,6 +854,7 @@ private fun SettingsTab(s: State) {
                 var date by remember(candidate) { mutableStateOf("") }
                 Field("Дата карточки, ГГГГ-ММ-ДД",date,{date=it},number=false)
                 val parsed=runCatching { java.time.LocalDate.parse(date.trim()) }.getOrNull()
+                Note("Подтверждённая сегодняшняя дата действует для следующих поездок этой рабочей смены, начатых после подтверждения.")
                 if(parsed!=null) Secondary("Подтвердить дату и сохранить") { AutoService.confirmDate(candidate,parsed) }
             }
             if(assessment==null) outcome?.let { Note(it.reason) }

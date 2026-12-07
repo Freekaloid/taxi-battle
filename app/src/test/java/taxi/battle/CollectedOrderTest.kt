@@ -29,6 +29,25 @@ class CollectedOrderTest {
         assertEquals(PilotStop.DATE,resolve(candidate.copy(historyDate=jan.plusDays(1)),s).code)
         assertEquals(jan,historyDay(listOf("Сегодня","00:01"),midnight+1000))
     }
+    @Test fun confirmedCalendarOnlyCoversSubsequentTripsInSameLiveShift() {
+        val live = shift.copy(end=null)
+        val state = State(shifts=listOf(live))
+        val now = midnight+180000L
+        val anchor = candidate.resolve(state,now,jan).order!!
+        assertEquals(now,anchor.calendarConfirmedAt)
+        val subsequent = candidate.copy(card=card.copy(number="22345678",details=card.details!!.copy(number="22345678"),
+            stages=Timeline(181,182,183,184,200,null)))
+        val saved = state.copy(orders=listOf(anchor))
+        assertEquals(PilotStop.SAVED,subsequent.resolve(saved,now+60000L).code)
+        assertEquals(PilotStop.DATE,subsequent.copy(card=subsequent.card.copy(stages=card.stages)).resolve(saved,now+60000L).code)
+        assertEquals(PilotStop.DATE,subsequent.resolve(saved.copy(shifts=listOf(live.copy(id=2))),now+60000L).code)
+        assertEquals(PilotStop.DATE,subsequent.resolve(saved,midnight+DAY).code)
+        assertEquals(PilotStop.NO_SHIFT,subsequent.copy(historyDate=jan.minusYears(1)).resolve(saved,now+60000L).code)
+    }
+    @Test fun tabletTestShiftRejectsWorkingOrder() {
+        assertEquals(PilotStop.NO_SHIFT,candidate.copy(historyDate=jan).resolve(
+            State(shifts=listOf(shift.copy(id=1796562285408L))),midnight+DAY).code)
+    }
     @Test fun anonymousOrLooseOrderRequiresReview() {
         val s=State(shifts=listOf(shift))
         val existing=resolve().order!!.copy(number=null,source="manual")

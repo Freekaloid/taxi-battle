@@ -77,6 +77,7 @@ data class Order(
     val recognized: Map<String,String?> = emptyMap(),
     val tax: Long? = null, val serviceCommission: Long? = null, val finalPayout: Long? = null,
     val statedLoyaltySaving: Long? = null,
+    val calendarConfirmedAt: Long? = null,
 ) {
     /** Подача: от назначения до «На месте» — время без пассажира на каждый заказ. */
     val pickupSec get() = if (createdAt != null && arrivedAt != null) (arrivedAt - createdAt) / 1000 else null

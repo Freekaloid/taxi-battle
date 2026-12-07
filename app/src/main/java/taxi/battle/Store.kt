@@ -159,7 +159,7 @@ open class OrderStore(private val databaseName: String = "taxi.db") {
         .set("vat", o.vat).set("priorityPts", o.priorityPts).set("loyaltyPts", o.loyaltyPts).set("card", o.card)
         .set("createdAt", o.createdAt).set("arrivedAt", o.arrivedAt).set("pickedAt", o.pickedAt).set("etaAt", o.etaAt).set("departedAt", o.departedAt)
         .set("tax",o.tax).set("serviceCommission",o.serviceCommission).set("finalPayout",o.finalPayout)
-        .set("statedLoyaltySaving",o.statedLoyaltySaving)
+        .set("statedLoyaltySaving",o.statedLoyaltySaving).set("calendarConfirmedAt",o.calendarConfirmedAt)
         .set("recognized", JSONObject().apply { for ((key,value) in o.recognized) set(key,value) })
 
     private fun order(j: JSONObject) = Order(
@@ -171,7 +171,7 @@ open class OrderStore(private val databaseName: String = "taxi.db") {
         j.optLongOrNull("vat"), j.optIntOrNull("priorityPts"), j.optIntOrNull("loyaltyPts"), j.optStringOrNull("card"),
         j.optLongOrNull("createdAt"), j.optLongOrNull("arrivedAt"), j.optLongOrNull("pickedAt"), j.optLongOrNull("etaAt"), j.optLongOrNull("departedAt"),
         j.optJSONObject("recognized")?.let { fields -> fields.keys().asSequence().associateWith { fields.optStringOrNull(it) } }.orEmpty(),
-        j.optLongOrNull("tax"),j.optLongOrNull("serviceCommission"),j.optLongOrNull("finalPayout"),j.optLongOrNull("statedLoyaltySaving"),
+        j.optLongOrNull("tax"),j.optLongOrNull("serviceCommission"),j.optLongOrNull("finalPayout"),j.optLongOrNull("statedLoyaltySaving"),j.optLongOrNull("calendarConfirmedAt"),
     )
 
     fun json(s: Shift): JSONObject = JSONObject().set("id", s.id).set("number", s.number).set("car", s.car).set("start", s.start).set("end", s.end)

@@ -66,8 +66,18 @@ internal fun PilotAssessment.resolve(state: State, now: Long, confirmed: LocalDa
     if (matches.size > 1) return stop(PilotStop.MANY_SHIFTS)
     val match = matches.singleOrNull() ?: return stop(PilotStop.NO_SHIFT)
     // An open shift alone cannot establish the year of an undated historical trip.
-    if (fixed == null && match.third.end == null) return stop(PilotStop.DATE)
     val shift = match.third
+    if (shift.id == 1796562285408L) return stop(PilotStop.NO_SHIFT) // Тестовая смена владельца.
+    val live = state.active?.id == shift.id && now in shift.start..shift.plannedEnd
+    if (fixed == null && shift.end == null) {
+        val created = match.second.getValue("created")
+        val established = live && state.orders.any { order ->
+            val anchor = order.calendarConfirmedAt
+            order.shiftId == shift.id && order.source == "card" && !order.edited && anchor != null && anchor in shift.start..created &&
+                order.endAt?.let { it in shift.start..anchor } == true
+        }
+        if (!established) return stop(PilotStop.DATE)
+    }
     if (state.orders.any { it.shiftId == shift.id && it.number.isNullOrBlank() && it.fare == cost.fare })
         return stop(PilotStop.REVIEW_DUP)
     val t = match.second
@@ -79,6 +89,7 @@ internal fun PilotAssessment.resolve(state: State, now: Long, confirmed: LocalDa
         surge=extra.surge, commissionPct=extra.commissionPct, commissionBasePct=extra.commissionBasePct,
         vat=extra.vat, modeFee=extra.modeFee, createdAt=t["created"], departedAt=t["departed"],
         arrivedAt=t["arrived"], pickedAt=t["picked"], etaAt=t["eta"], recognized=r.fields,
+        calendarConfirmedAt=now.takeIf { live && confirmed != null && match.first == dayAt(now) },
         tax=card.tax, serviceCommission=extra.commission, finalPayout=r.fields["Итого"]?.let(::signedKopecks),
         statedLoyaltySaving=r.fields["Экономия от лояльности"]?.let(::signedKopecks)))
 }

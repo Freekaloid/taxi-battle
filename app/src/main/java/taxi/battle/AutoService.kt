@@ -67,6 +67,8 @@ class AutoService : AccessibilityService() {
     private var subtitle: TextView? = null
     private var job: Job? = null
     private val run = PilotRun()
+    private var resetLabel: Job? = null
+    private var committed = false
     private var workingAtStart = false
     private var titleView: TextView? = null
     private var shiftId: Long? = null
@@ -104,7 +106,7 @@ class AutoService : AccessibilityService() {
         loadMode(this)
         running.value = true
         showButton()
-        scope.launch { working.collect { titleView?.text = if(it) "РАБОЧИЙ · СБОР" else "ТЕСТОВЫЙ · СБОР" } }
+        scope.launch { working.collect { titleView?.text = if(it) "СБОР" else "ТЕСТОВЫЙ · СБОР" } }
     }
 
     private fun stop(code: PilotStop) {
@@ -175,13 +177,15 @@ class AutoService : AccessibilityService() {
             addView(TextView(context).apply { text = "→"; textSize = 26f; setTextColor(GOLD.toArgb()); setPadding(0, 0, dp(12), 0) })
             addView(LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                addView(TextView(context).apply { titleView = this; text = if (working.value) "РАБОЧИЙ · СБОР" else "ТЕСТОВЫЙ · СБОР"; textSize = 14f; setTextColor(GOLD.toArgb()); setTypeface(typeface, android.graphics.Typeface.BOLD); letterSpacing = 0.04f })
+                addView(TextView(context).apply { titleView = this; text = if (working.value) "СБОР" else "ТЕСТОВЫЙ · СБОР"; textSize = 14f; setTextColor(GOLD.toArgb()); setTypeface(typeface, android.graphics.Typeface.BOLD); letterSpacing = 0.04f })
                 addView(TextView(context).apply { text = "Готов"; textSize = 12f; setTextColor(INK.toArgb()) }.also { subtitle = it })
             })
         }
         val natural = View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)
+        titleView?.text = "ТЕСТОВЫЙ · СБОР"
+        subtitle?.setSingleLine(true)
         val size = fixedButtonSize { state ->
-            subtitle?.text = state.label
+            subtitle?.text = if(state == ButtonState.SAVED) "Сохранено · 999 999,99 ₽" else state.label
             v.measure(natural, natural)
             ButtonSize(v.measuredWidth, v.measuredHeight)
         }
@@ -194,6 +198,7 @@ class AutoService : AccessibilityService() {
             v.measure(widthSpec, heightSpec)
             measuredSizes[state] = ButtonSize(v.measuredWidth, v.measuredHeight)
         }
+        titleView?.text = if(working.value) "СБОР" else "ТЕСТОВЫЙ · СБОР"
         subtitle?.text = ButtonState.READY.label
         v.viewTreeObserver.addOnGlobalLayoutListener {
             val previous = overlayBefore
@@ -240,23 +245,31 @@ class AutoService : AccessibilityService() {
 
         lastResult.value = code
         if (workingAtStart) getSharedPreferences("pilot_status", MODE_PRIVATE).edit().putString("last", code.name).apply()
-        label(when (code) {
+        label(when (if(committed) PilotStop.SAVED else code) {
             PilotStop.SAVED -> ButtonState.SAVED
             PilotStop.DUPLICATE -> ButtonState.DUPLICATE
             PilotStop.NO_SHIFT, PilotStop.MANY_SHIFTS -> ButtonState.NO_SHIFT
             PilotStop.DATE -> ButtonState.DATE
             PilotStop.PARTIAL -> ButtonState.INCOMPLETE
             PilotStop.DONE -> ButtonState.SUCCESS
-            PilotStop.ERROR, PilotStop.OCR_INIT -> ButtonState.ERROR
+            PilotStop.ERROR, PilotStop.OCR_INIT -> ButtonState.INCOMPLETE
             PilotStop.USER, PilotStop.WINDOW, PilotStop.WORK -> ButtonState.STOPPED
             else -> ButtonState.INCOMPLETE
         })
         trace?.add(event(TraceCode.END).copy(stop = code, buttonState = buttonState, bounds = button?.let(::bounds)))
-        toast(code.reason)
+        if(committed) {
+            val total = preview.value?.review?.fields?.get("Итого")
+            if(total != null) subtitle?.text = "Сохранено · $total"
+        }
+        resetLabel?.cancel()
+        resetLabel = scope.launch { delay(3000); label(ButtonState.READY) }
+        toast(if(committed && code != PilotStop.SAVED) "Заказ сохранён. Возврат прерван." else code.reason)
     }
 
     private fun autopilot() {
         if (job?.isCompleted == false || !run.begin(SystemClock.elapsedRealtime())) return
+        resetLabel?.cancel()
+        committed = false
         trace = PilotTrace()
         phase = Phase.START
         targetType = Target.PROFILE
@@ -400,9 +413,15 @@ class AutoService : AccessibilityService() {
         val complete = if(card.screen == PilotScreen.CARD) readSheet() else { scanOcrCard(look()); false }
         val assessed = preview.value?.copy(historyDate = selectedDay)
         preview.value = assessed
+        checkContext()
+        val outcome = when {
+            !complete || assessed == null -> PilotStop.PARTIAL
+            workingAtStart && working.value -> Store.saveCollected(assessed,System.currentTimeMillis())
+            else -> PilotStop.DONE
+        }
+        committed = outcome == PilotStop.SAVED
         returnHome()
-        if(!complete || assessed==null) halt(PilotStop.PARTIAL)
-        if(workingAtStart && working.value) halt(Store.saveCollected(assessed,System.currentTimeMillis()))
+        if(outcome != PilotStop.DONE) halt(outcome)
     }
 
     private fun route(screen: PilotScreen? = null): RouteView {
