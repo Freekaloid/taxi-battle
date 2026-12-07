@@ -13,8 +13,8 @@ internal fun verifyCollectedStorage(ctx: Context, token: UUID, verifyRestart: Bo
     val directory = java.io.File(ctx.cacheDir,"pilot-db-" + token)
     if (!verifyRestart) check(directory.mkdir()) else check(directory.isDirectory)
     val path = java.io.File(directory,"test.db").absolutePath
-    val store = OrderStore(path)
-    val reopened = OrderStore(path)
+    val store = OrderStore(path,testReporting=true)
+    val reopened = OrderStore(path,testReporting=true)
     val workers = Executors.newFixedThreadPool(2)
     try {
         store.init(ctx)
@@ -23,7 +23,41 @@ internal fun verifyCollectedStorage(ctx: Context, token: UUID, verifyRestart: Bo
             val o = state.orders.single()
             check(o.finalPayout==73087L && o.tax==4200L && o.serviceCommission==22494L && o.tips==null)
             check(o.recognized.containsKey("Чаевые") && o.recognized["Чаевые"]==null)
-            check(state.entries.isEmpty() && store.peek()==null && state.stats(state.shifts.single(),o.endAt!!).income==73087L)
+            check(state.entries.isEmpty() && state.stats(state.shifts.single(),o.endAt!!).income==73087L)
+            val owner="42"
+            val calls=mutableListOf<Pair<String,Map<String,String>>>()
+            val fake:(String,Map<String,String>)->Unit={ method,params -> calls.add(method to params) }
+            check(sendNext(store) { deliverPage(it,owner,fake) })
+            check(calls.single().first=="sendMessage" && calls.single().second.getValue("text").contains("730,87"))
+            check(!sendNext(store) { error("Repeated send") })
+            fun query(id:String,action:String)=org.json.JSONObject().put("id","callback").put("data",action)
+                .put("from",org.json.JSONObject().put("id",id))
+                .put("message",org.json.JSONObject().put("message_id",1).put("chat",org.json.JSONObject().put("type","private").put("id",owner)))
+            val privateMessage=query(owner,"").getJSONObject("message").put("from",org.json.JSONObject().put("id",owner))
+                .put("text","/start synthetic")
+            check(pairingOwner(privateMessage,"synthetic",null)==owner)
+            check(pairingOwner(privateMessage,"wrong",null)==null)
+            check(pairingOwner(privateMessage,"synthetic","other")==null)
+            privateMessage.getJSONObject("chat").put("type","group")
+            check(pairingOwner(privateMessage,"synthetic",null)==null)
+            callbackPage(query("99","detail:${o.id}"),owner,state,o.endAt!!,fake)
+            check(calls.size==1)
+            for(action in listOf("detail:${o.id}","shift","today","week","month","closed")) {
+                callbackPage(query(owner,action),owner,state,o.endAt!!,fake)
+                check(calls.takeLast(2).map { it.first }==listOf("editMessageText","answerCallbackQuery"))
+            }
+            val sh=state.shifts.single()
+            store.periodic(sh.start+3*HOUR-1)
+            check(store.peek()==null)
+            repeat(2) { store.periodic(sh.start+3*HOUR) }
+            check(sendNext(store) { check(it.getString("event")=="interval:${sh.id}:1") })
+            reopened.init(ctx)
+            reopened.periodic(sh.start+3*HOUR)
+            check(reopened.peek()==null)
+            reopened.updateShift(sh.id,reportEnd=true) { it.copy(end=sh.start+4*HOUR) }
+            check(sendNext(reopened) { check(it.getString("event")=="end:${sh.id}") })
+            reopened.periodic(sh.start+6*HOUR)
+            check(reopened.peek()==null)
             return
         }
         val day = LocalDate.of(2026,12,5)
@@ -55,7 +89,7 @@ internal fun verifyCollectedStorage(ctx: Context, token: UUID, verifyRestart: Bo
         check(o.payment=="Безналичные" && o.durationSec==1540 && o.pickupSec==213L && o.waitSec==43L)
         val stats = s.stats(s.shifts.single(),now)
         check(stats.orders==1 && stats.income==73087L && stats.meters==24000L && stats.gross==105000L)
-        check(s.entries.isEmpty() && store.peek()==null && s.ingest(1,Parsed(null,card.details),now,{42L}).state.orders.size==1)
+        check(s.entries.isEmpty() && store.peek()!=null && s.ingest(1,Parsed(null,card.details),now,{42L}).state.orders.size==1)
         SQLiteDatabase.openDatabase(path,null,SQLiteDatabase.OPEN_READWRITE).use { sql ->
             sql.execSQL("CREATE TRIGGER reject_test BEFORE INSERT ON orders BEGIN SELECT RAISE(ABORT,'test'); END")
         }
@@ -64,7 +98,9 @@ internal fun verifyCollectedStorage(ctx: Context, token: UUID, verifyRestart: Bo
         check(store.state.value==s)
         store.close()
         reopened.init(ctx)
-        check(reopened.state.value==s && reopened.peek()==null)
+        check(reopened.state.value==s && reopened.peek()!=null)
+        check(runCatching { sendNext(reopened) { throw java.io.IOException("offline") } }.isFailure)
+        check(reopened.peek()!=null)
         check(reopened.saveCollected(candidate,now,day)==PilotStop.DUPLICATE)
     } finally {
         workers.shutdownNow()

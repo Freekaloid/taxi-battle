@@ -16,8 +16,63 @@ import kotlin.concurrent.thread
  * команды читаются длинным опросом. Сервера нет, поэтому бот отвечает, только пока приложение запущено.
  * Токен хранится в закрытых настройках приложения и не попадает ни в отчёты, ни в экспорт.
  */
+internal fun BotPage.markup(): JSONObject {
+    val rows=org.json.JSONArray()
+    buttons.chunked(2).forEach { row ->
+        rows.put(org.json.JSONArray(row.map { (name,data) -> JSONObject().put("text",name).put("callback_data",data) }))
+    }
+    return JSONObject().put("inline_keyboard",rows)
+}
+internal fun BotPage.message() = JSONObject().put("text",text).put("reply_markup",markup().toString())
+
+internal fun sendNext(store:OrderStore,deliver:(JSONObject)->Unit):Boolean {
+    val (id,message)=store.peek() ?: return false
+    deliver(message)
+    store.sent(id)
+    return true
+}
+
+internal fun deliverPage(message:JSONObject,chat:String,post:(String,Map<String,String>)->Unit) {
+    val params=mutableMapOf("chat_id" to chat,"text" to message.getString("text"),"parse_mode" to "HTML")
+    if(message.has("reply_markup")) params["reply_markup"]=message.getString("reply_markup")
+    post("sendMessage",params)
+}
+
+internal fun privateOwner(msg:JSONObject?,owner:String):Boolean {
+    val chat=msg?.optJSONObject("chat") ?: return false
+    return owner.isNotBlank() && chat.optString("type")=="private" && chat.optString("id")==owner
+}
+
+internal fun pairingOwner(msg:JSONObject,challenge:String,existingOwner:String?):String? {
+    val id=msg.optJSONObject("from")?.optString("id") ?: return null
+    if(!privateOwner(msg,id) || msg.optString("text")!="/start $challenge") return null
+    return id.takeIf { existingOwner==null || existingOwner==id }
+}
+
+internal fun callbackPage(query:JSONObject,owner:String,state:State,now:Long,post:(String,Map<String,String>)->Unit) {
+    val message=query.optJSONObject("message") ?: return
+    if(!privateOwner(message,owner) || query.optJSONObject("from")?.optString("id")!=owner) return
+    val page=state.botPage(query.optString("data"),now) ?: return
+    val params=mapOf("chat_id" to owner,"message_id" to message.getLong("message_id").toString(),
+        "text" to page.text,"parse_mode" to "HTML","reply_markup" to page.markup().toString())
+    if(!postEdit(params,post)) {
+        // The owner deleted the original message or Telegram no longer permits editing it.
+        deliverPage(page.message(),owner,post)
+    }
+    post("answerCallbackQuery",mapOf("callback_query_id" to query.getString("id")))
+}
+
+private class UneditableMessage:Exception()
+private fun postEdit(params:Map<String,String>,post:(String,Map<String,String>)->Unit):Boolean = try {
+    post("editMessageText",params)
+    true
+} catch(_:UneditableMessage) { false }
+
 object Telegram {
-    const val disabled = true
+    val disabled get() = !::app.isInitialized || !app.getSharedPreferences("pilot_mode",Context.MODE_PRIVATE).getBoolean("working",false)
+    private val verified get() = prefs(app).getBoolean("ownerVerified",false)
+    private var challenge = ""
+    private var expires = 0L
     val status = MutableStateFlow("")
     private val wake = Semaphore(0)
     private var started = false
@@ -28,10 +83,10 @@ object Telegram {
     private val chat get() = prefs(app).getString("chat", "").orEmpty()
 
     @Synchronized fun start(ctx: Context) {
-        if (disabled || started) return
+        if (started) return
         started = true
         app = ctx.applicationContext
-        thread(isDaemon = true, name = "tg-out") { while (true) { runCatching { weekly() }; runCatching { drain() }; wake.tryAcquire(30, TimeUnit.SECONDS); wake.drainPermits() } }
+        thread(isDaemon = true, name = "tg-out") { while (true) { runCatching { if(!disabled) Store.periodic(System.currentTimeMillis()) }; runCatching { drain() }.onFailure { status.value="Отправка отложена. Очередь сохранена." }; wake.tryAcquire(30, TimeUnit.SECONDS); wake.drainPermits() } }
         thread(isDaemon = true, name = "tg-in") { while (true) { if (runCatching { poll() }.isFailure) Thread.sleep(15_000) } }
     }
 
@@ -59,57 +114,48 @@ object Telegram {
         runCatching {
             val f = File(app.cacheDir, "out-${System.nanoTime()}-$name").apply { writeBytes(render()) }
             Store.enqueue(JSONObject().put("file", f.path).put("name", name).put("photo", true).put("caption", caption.take(1024))); wake.release()
-        }.onFailure { status.value = "Telegram: не удалось нарисовать картинку — $it" }
+        }.onFailure { status.value = "Telegram: не удалось подготовить изображение." }
     }
 
     fun sendShiftCard(s: State, sh: Shift) = sendPhoto("shift.png") { Charts.shift(s, sh, System.currentTimeMillis()) }
-    fun sendWeek(start: Long) {
-        val s = Store.state.value
-        send(s.weekReport(start))
-        if (s.week(start).shifts.isNotEmpty()) sendPhoto("week.png") { Charts.week(s, start) }
-    }
-
-    /** Итоги недели — сами, в воскресенье после 21:00, один раз за неделю (пока приложение запущено). */
-    private fun weekly() {
-        val now = System.currentTimeMillis()
-        if (mskDow(now) != 6 || mskHour(now) < 21) return
-        val start = weekStart(now)
-        val p = prefs(app)
-        if (p.getLong("weekSent", 0) == start) return
-        p.edit().putLong("weekSent", start).apply()
-        if (Store.state.value.week(start).shifts.isNotEmpty()) sendWeek(start)
-    }
 
     /** Один файл для анализа в ChatGPT или Claude. */
     fun sendAiExport() = sendFile("rabstvo-yandexa-for-ai.md", Store.state.value.aiExport(System.currentTimeMillis()))
 
     private fun drain() {
-        if (token.isEmpty() || chat.isEmpty()) return
-        while (true) {
-            val (id, m) = Store.peek() ?: return
-            if (m.has("file")) {
-                val f = File(m.getString("file"))
-                if (f.exists()) {
-                    if (m.optBoolean("photo")) upload(m.getString("name"), f.readBytes(), "sendPhoto", "photo", m.optString("caption"))
-                    else upload(m.getString("name"), f.readBytes())
-                    f.delete()
-                }
-            } else call("sendMessage", "chat_id" to chat, "text" to m.getString("text"), "parse_mode" to "HTML")
-            Store.sent(id)      // удаляется из очереди только после успешной отправки
+        if (disabled || !verified || token.isEmpty() || chat.isEmpty()) return
+        while (!disabled && verified) {
+            val delivered=sendNext(Store) { m ->
+                val key=m.optString("event")
+                if(key.startsWith("interval:") && key.substringAfter(':').substringBefore(':').toLongOrNull()!=Store.state.value.active?.id)
+                    return@sendNext
+                if(m.has("file")) {
+                    val file=File(m.getString("file"))
+                    if(file.exists()) {
+                        if(m.optBoolean("photo")) upload(m.getString("name"),file.readBytes(),"sendPhoto","photo",m.optString("caption"))
+                        else upload(m.getString("name"),file.readBytes())
+                        file.delete()
+                    }
+                } else deliverPage(m,chat,::post)
+            }
+            if(!delivered) return
             status.value = ""
         }
     }
 
     private fun poll() {
-        if (token.isEmpty() || chat.isEmpty()) { Thread.sleep(5_000); return }
+        if (disabled || !verified || token.isEmpty() || chat.isEmpty()) { Thread.sleep(5_000); return }
         val p = prefs(app)
         val res = JSONObject(call("getUpdates", "timeout" to "25", "offset" to p.getLong("offset", 0).toString(), timeoutMs = 35_000)).getJSONArray("result")
         for (i in 0 until res.length()) {
             val u = res.getJSONObject(i)
-            p.edit().putLong("offset", u.getLong("update_id") + 1).apply()
-            val msg = u.optJSONObject("message") ?: continue
-            if (msg.optJSONObject("chat")?.optLong("id")?.toString() != chat) continue   // чужим чатам не отвечаем
-            command(msg.optString("text").trim().substringBefore('@').lowercase())
+            if(disabled || !verified) return
+            val callback=u.optJSONObject("callback_query")
+            val msg=u.optJSONObject("message")
+            if(callback!=null) callbackPage(callback,chat,Store.state.value,System.currentTimeMillis(),::post)
+            else if(privateOwner(msg,chat) && msg?.optJSONObject("from")?.optString("id")==chat)
+                command(msg.optString("text").trim().substringBefore('@').lowercase())
+            p.edit().putLong("offset", u.getLong("update_id") + 1).commit()
         }
     }
 
@@ -119,39 +165,50 @@ object Telegram {
         val cur = s.active
         val last = cur ?: s.shifts.lastOrNull()
         when (cmd) {
-            "/status" -> send(cur?.let { s.statusReport(it, now) } ?: "Смена не идёт.")
-            "/last" -> send(last?.let { sh -> s.ordersOf(sh).lastOrNull { it.hasDetails }?.let { s.orderReport(sh, it, sh.end ?: now, null) } } ?: "Заказов пока нет.")
-            "/report" -> send(last?.let { if (it.end != null) s.finalReport(it) else s.statusReport(it, now) } ?: "Смен пока нет.")
-            "/history" -> send(s.historyReport())
-            "/compare" -> send(s.compareReport(now))
+            "/status", "/report" -> Store.enqueue((if(cmd=="/report" && last!=null) s.shiftPage(last,now) else s.botPage("shift",now)!!).message())
+            "/last" -> Store.enqueue((s.orders.maxByOrNull { it.sortKey }?.let { orderPage(it) } ?: BotPage("Заказов пока нет.",emptyList())).message())
+            "/stats","/start","/history","/compare","/week" -> Store.enqueue(s.botPage(if(cmd=="/week") "week" else "today",now)!!.message())
             "/export" -> sendExport()
             "/ai" -> sendAiExport()
             "/chart" -> last?.let { sendShiftCard(s, it) } ?: send("Смен пока нет.")
             "/heat" -> sendPhoto("heat.png", "🗓 Неделя по часам: ₽ после удержаний за час работы") { Charts.heat(s, now) }
-            "/week" -> sendWeek(weekStart(now))
-            else -> send("Команды: /status — текущая смена, /chart — график смены, /last — последний заказ, /report — отчёт, /week — итоги недели, " +
-                "/heat — карта по часам, /history — история, /compare — сравнение, /export — выгрузка данных, /ai — файл для анализа в ChatGPT")
+            else -> send("Команды: /status — смена, /last — заказ, /stats — моя статистика, /export — файлы.")
         }
+        wake.release()
     }
 
-    /** Блокирует поток. Сохраняет токен, находит чат по последнему сообщению боту и шлёт проверочное сообщение. */
-    fun connect(ctx: Context, newToken: String) {
-        if (disabled) return
-        val p = prefs(ctx)
-        status.value = "Подключаюсь…"
-        status.value = runCatching {
-            var c = p.getString("chat", "").orEmpty().takeIf { p.getString("token", "") == newToken }.orEmpty()
-            if (c.isEmpty()) {
-                val updates = JSONObject(call("getUpdates", token = newToken)).getJSONArray("result")
-                c = (updates.length() - 1 downTo 0).firstNotNullOfOrNull { i ->
-                    updates.getJSONObject(i).optJSONObject("message")?.optJSONObject("chat")?.optLong("id")?.takeIf { it != 0L }
-                }?.toString() ?: return@runCatching "Токен принят. Теперь напишите боту любое сообщение в Telegram и нажмите ещё раз."
+    // The local challenge must be echoed from a private chat by that same user.
+    @Synchronized fun connect(ctx:Context,newToken:String) {
+        if(disabled) { status.value="Сначала включите рабочий режим."; return }
+        val p=prefs(ctx)
+        if(!newToken.matches(Regex("""\d+:[A-Za-z0-9_-]+"""))) { status.value="Проверьте токен бота."; return }
+        if(verified && token==newToken) { status.value="Привязка владельца подтверждена."; return }
+        val now=android.os.SystemClock.elapsedRealtime()
+        if(challenge.isEmpty() || now>=expires) {
+            challenge=java.util.UUID.randomUUID().toString().replace("-","").take(12)
+            expires=now+600000
+            status.value="В личном чате с ботом отправьте /start $challenge и снова нажмите «Подключить» в течение 10 минут."
+            return
+        }
+        status.value=runCatching {
+            val updates=JSONObject(call("getUpdates",token=newToken)).getJSONArray("result")
+            for(i in 0 until updates.length()) {
+                val u=updates.getJSONObject(i)
+                val msg=u.optJSONObject("message") ?: continue
+                val id=pairingOwner(msg,challenge,chat.takeIf { verified }) ?: continue
+                check(p.edit().putString("token",newToken).putString("chat",id).putBoolean("ownerVerified",true)
+                    .putLong("offset",u.getLong("update_id")+1).commit())
+                challenge=""
+                wake.release()
+                return@runCatching "Личный чат владельца подтверждён."
             }
-            call("sendMessage", "chat_id" to c, "text" to "Рабство Яндекса подключён. Команды: /status /chart /last /report /week /heat /history /compare /export /ai", token = newToken)
-            p.edit().putString("token", newToken).putString("chat", c).apply()
-            wake.release()
-            "Telegram подключён, проверочное сообщение отправлено."
-        }.getOrElse { "Telegram: ошибка — " + hide(it.toString(), newToken) }
+            "Команда пока не найдена. Отправьте /start $challenge в личный чат бота."
+        }.getOrElse { "Не удалось проверить привязку. Проверьте сеть и токен." }
+    }
+
+    private fun post(method:String,params:Map<String,String>) {
+        if(disabled || !verified) error("Telegram paused")
+        call(method,*params.toList().toTypedArray())
     }
 
     private fun call(method: String, vararg params: Pair<String, String>, token: String = this.token, timeoutMs: Int = 15_000): String {
@@ -178,15 +235,16 @@ object Telegram {
         body(c)
     }
 
-    /** Токен не должен попасть в текст ошибки на экране: адрес запроса его содержит. */
-    private fun hide(text: String, t: String) = if (t.isEmpty()) text else text.replace(t, "•••")
-
     private fun body(c: HttpURLConnection): String {
-        if (c.responseCode != 200) {
-            val err = c.errorStream?.bufferedReader()?.readText()?.take(200)?.let { hide(it, token) }
-            status.value = "Telegram: не отправлено — HTTP ${c.responseCode} $err"
-            error("HTTP ${c.responseCode} $err")
-        }
-        return c.inputStream.bufferedReader().readText()
+        try {
+            if(c.responseCode!=200) {
+                val description=c.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
+                if(c.responseCode==400 && (description.contains("message to edit not found") || description.contains("message can't be edited"))) throw UneditableMessage()
+                if(c.responseCode==400 && description.contains("message is not modified")) return "{}"
+                if(c.responseCode==400 && description.contains("query is too old")) return "{}"
+                error("Telegram HTTP ${c.responseCode}")
+            }
+            return c.inputStream.bufferedReader().use { it.readText() }.also { check(JSONObject(it).optBoolean("ok")) }
+        } finally { c.disconnect() }
     }
 }

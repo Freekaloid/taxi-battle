@@ -23,7 +23,6 @@ import androidx.core.app.ServiceCompat
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -47,8 +46,6 @@ class WatchService : Service() {
     private val nm by lazy { getSystemService(NotificationManager::class.java) }
     private val seen = HashSet<Long>()
     private var since = 0L
-    private var batch = 0
-    private var batchJob: Job? = null
     private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) = scan()
     }
@@ -124,10 +121,8 @@ class WatchService : Service() {
                 if (p.cost == null && p.details == null) return@addOnSuccessListener
                 val shiftId = Store.state.value.active?.id ?: return@addOnSuccessListener
                 val now = System.currentTimeMillis()
-                var before: ShiftStats? = null
                 var done: Order? = null
-                val s = Store.mutate { st ->
-                    before = st.shifts.firstOrNull { it.id == shiftId }?.let { st.stats(it, now) }
+                val s = Store.mutate(reportOrders=true) { st ->
                     st.ingest(shiftId, p, shotAt, Store::newId).also { done = it.completed }.state
                 }
                 val shift = s.shifts.firstOrNull { it.id == shiftId } ?: return@addOnSuccessListener
@@ -138,18 +133,6 @@ class WatchService : Service() {
                 }
                 val st = s.stats(shift, now)
                 Toast.makeText(this, "Заказ ${st.orders}: ${rub(o.payout)} · чистыми ${rub(st.net)}" + (st.perHour?.let { " · ${rub(it)}/ч" } ?: ""), Toast.LENGTH_LONG).show()
-                if (o.endAt != null) Telegram.send(s.orderReport(shift, o, now, before))
-                else {
-                    // Заказы задним числом идут пачкой: один сводный отчёт после паузы, а не сообщение на каждый.
-                    batch++
-                    batchJob?.cancel()
-                    batchJob = scope.launch {
-                        delay(45_000)
-                        val cur = Store.state.value
-                        cur.shifts.firstOrNull { it.id == shiftId }?.let { Telegram.send(cur.batchReport(it, batch, System.currentTimeMillis())) }
-                        batch = 0
-                    }
-                }
             }
             .addOnFailureListener { Store.lastOcr.value = "Ошибка распознавания: $it" }
     }

@@ -103,6 +103,7 @@ class AutoService : AccessibilityService() {
             return
         }
         Store.init(this)
+        Telegram.start(this)
         loadMode(this)
         running.value = true
         showButton()

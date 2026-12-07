@@ -16,11 +16,12 @@ import kotlin.math.max
 // (тысячи заказов в год). Переходить на Room с типизированными колонками — когда понадобятся выборки в SQL.
 object Store : OrderStore()
 
-open class OrderStore(private val databaseName: String = "taxi.db") {
+open class OrderStore(private val databaseName: String = "taxi.db", private val testReporting: Boolean = false) {
     val state = MutableStateFlow(State())
     /** Текст последнего распознанного скриншота — для разбора ошибок распознавания. */
     val lastOcr = MutableStateFlow("")
     private var db: SQLiteDatabase? = null
+    private var working: () -> Boolean = { testReporting }
     private val seq = AtomicLong(0)
 
     fun newId(): Long = seq.updateAndGet { max(it + 1, System.currentTimeMillis()) }
@@ -35,6 +36,11 @@ open class OrderStore(private val databaseName: String = "taxi.db") {
             }
             override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
         }.writableDatabase
+        d.execSQL("CREATE TABLE IF NOT EXISTS telegram_events (event TEXT PRIMARY KEY NOT NULL)")
+        if(databaseName=="taxi.db") {
+            val mode=ctx.getSharedPreferences("pilot_mode", Context.MODE_PRIVATE)
+            working={ mode.getBoolean("working",false) }
+        }
         db = d
         val settings = d.rawQuery("SELECT v FROM kv WHERE k='settings'", null).use { if (it.moveToNext()) settings(JSONObject(it.getString(0))) else Settings() }
         state.value = State(settings, rows(d,"shifts", ::shift).sortedBy { it.start }, rows(d,"orders", ::order), rows(d,"entries", ::entry), rows(d,"loose", ::loose))
@@ -65,7 +71,7 @@ open class OrderStore(private val databaseName: String = "taxi.db") {
     internal fun close() { db?.close(); db = null }
 
     /** Единственный путь изменения данных: считает новое состояние и построчно пишет разницу в одной транзакции. */
-    @Synchronized fun mutate(f: (State) -> State): State {
+    @Synchronized fun mutate(reportOrders: Boolean=false, reportEnd: Boolean=false, f: (State) -> State): State {
         val old = state.value
         val new = f(old)
         if (new == old) return old
@@ -86,6 +92,19 @@ open class OrderStore(private val databaseName: String = "taxi.db") {
             sync("orders", old.orders, new.orders, { it.id }, ::json)
             sync("entries", old.entries, new.entries, { it.id }, ::json)
             sync("loose", old.loose, new.loose, { it.id }, ::json)
+            if(working() && reportOrders) {
+                val known=old.orders.associateBy { it.id }
+                for(o in new.orders) {
+                    val previous=known[o.id]
+                    if(previous==null || !previous.hasDetails && o.hasDetails) {
+                        if(o.source!="screenshot" || o.hasDetails) orderEvent(d,o)
+                    }
+                }
+            }
+            if(working() && reportEnd) {
+                val ended=old.active?.let { active -> new.shifts.singleOrNull { it.id==active.id && it.end!=null } }
+                if(ended!=null) event(d,"end:${ended.id}",new.shiftPage(ended,ended.end!!,"Итог смены"))
+            }
             if (old.settings != new.settings) d.insertWithOnConflict("kv", null, ContentValues().apply { put("k", "settings"); put("v", json(new.settings).toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
             d.setTransactionSuccessful()
         } finally { d.endTransaction() }
@@ -106,6 +125,7 @@ open class OrderStore(private val databaseName: String = "taxi.db") {
             updated = if (added == null) current else {
                 val row = ContentValues().apply { put("id",added.id); put("json",json(added).toString()) }
                 database.insertOrThrow("orders",null,row)
+                if(working()) orderEvent(database,added)
                 current.copy(orders = current.orders + added)
             }
             database.setTransactionSuccessful()
@@ -115,6 +135,31 @@ open class OrderStore(private val databaseName: String = "taxi.db") {
     }
 
     // ---------- Очередь отправки в Telegram: переживает отсутствие сети и перезапуск ----------
+
+    private fun orderEvent(d:SQLiteDatabase,o:Order) {
+        event(d,"order:${o.id}",orderPage(o))
+    }
+
+    private fun event(d:SQLiteDatabase,key:String,page:BotPage) {
+        val inserted=d.insertWithOnConflict("telegram_events",null,ContentValues().apply { put("event",key) },SQLiteDatabase.CONFLICT_IGNORE)
+        if(inserted!=-1L) d.insertOrThrow("outbox",null,ContentValues().apply { put("json",page.message().put("event",key).toString()) })
+    }
+
+    @Synchronized internal fun periodic(now:Long) {
+        val d=db ?: return
+        val s=state.value
+        val sh=s.active ?: return
+        if(!working() || sh.id==1796562285408L) return
+        val slot=(now-sh.start)/(3*HOUR)
+        if(slot<1) return
+        val key="interval:${sh.id}:$slot"
+        if(d.rawQuery("SELECT 1 FROM telegram_events WHERE event=?",arrayOf(key)).use { it.moveToFirst() }) return
+        d.beginTransaction()
+        try {
+            event(d,key,s.shiftPage(sh,now,"С начала смены · ${clock(now)}"))
+            d.setTransactionSuccessful()
+        } finally { d.endTransaction() }
+    }
 
     @Synchronized fun enqueue(msg: JSONObject) { db?.insert("outbox", null, ContentValues().apply { put("json", msg.toString()) }) }
     @Synchronized fun peek(): Pair<Long, JSONObject>? = db?.rawQuery("SELECT id, json FROM outbox ORDER BY id LIMIT 1", null)?.use { if (it.moveToNext()) it.getLong(0) to JSONObject(it.getString(1)) else null }
@@ -132,14 +177,14 @@ open class OrderStore(private val databaseName: String = "taxi.db") {
         s.copy(shifts = (s.shifts + draft.copy(histNorm = norm?.first, histNormN = norm?.second ?: 0)).sortedBy { it.start })
     }
 
-    fun updateShift(id: Long, f: (Shift) -> Shift) = mutate { s -> s.copy(shifts = s.shifts.map { if (it.id == id) f(it) else it }.sortedBy { it.start }) }
+    fun updateShift(id: Long, reportEnd:Boolean=false, f: (Shift) -> Shift) = mutate(reportEnd=reportEnd) { s -> s.copy(shifts = s.shifts.map { if (it.id == id) f(it) else it }.sortedBy { it.start }) }
 
     fun toggleBreak(now: Long) = state.value.active?.let { a ->
         updateShift(a.id) { if (it.onBreak) it.copy(breaks = it.breaks.dropLast(1) + it.breaks.last().copy(to = now)) else it.copy(breaks = it.breaks + Break(now, null)) }
     }
 
     fun addEntry(shiftId: Long, kind: String, amount: Long, income: Boolean) = mutate { it.copy(entries = it.entries + Entry(newId(), shiftId, kind, amount, income, System.currentTimeMillis())) }
-    fun saveOrder(o: Order) = mutate { s -> if (s.orders.any { it.id == o.id }) s.copy(orders = s.orders.map { if (it.id == o.id) o else it }) else s.copy(orders = s.orders + o) }
+    fun saveOrder(o: Order) = mutate(reportOrders=true) { s -> if (s.orders.any { it.id == o.id }) s.copy(orders = s.orders.map { if (it.id == o.id) o else it }) else s.copy(orders = s.orders + o) }
     fun deleteOrder(id: Long) = mutate { s -> s.copy(orders = s.orders.filter { it.id != id }) }
     fun dropLoose(id: Long) = mutate { s -> s.copy(loose = s.loose.filter { it.id != id }) }
 

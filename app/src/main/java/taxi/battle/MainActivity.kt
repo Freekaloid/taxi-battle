@@ -809,7 +809,9 @@ private fun SettingsTab(s: State) {
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Heading("Telegram")
-            if (Telegram.disabled) Note("В тестовой сборке Telegram отключён. Очередь сохранена.") else {
+            val workMode by AutoService.working.collectAsState()
+            if (!workMode) Note("В тестовом режиме Telegram приостановлен. Очередь сохранена.") else {
+                Note("Отправка отчётов включается в рабочем режиме. Для привязки нажмите «Подключить», затем следуйте подсказке.")
                 SecretField("Токен бота (от @BotFather)", token, { token = it.trim() }, Modifier.fillMaxWidth())
                 Note("Токен — это пароль от бота. Не показывайте его на скриншотах; если он засветился, перевыпустите в @BotFather командой /revoke.")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -817,7 +819,7 @@ private fun SettingsTab(s: State) {
                     Secondary("Отправить выгрузку в Telegram") { Telegram.sendExport(); msg = "Файлы поставлены в очередь отправки." }
                 }
                 if (tg.isNotEmpty()) Note(tg)
-                Note("Бот отвечает на /status, /chart, /last, /report, /week, /heat, /history, /compare, /export, /ai, пока приложение запущено. Итоги недели приходят сами в воскресенье после 21:00.")
+                Note("В личном чате используйте /status, /last или /stats.")
             }
             Heading("Данные", Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -831,8 +833,7 @@ private fun SettingsTab(s: State) {
                     runCatching { Store.parseBackup(safety.readText()) }.onSuccess { undo = safety; pending = it }.onFailure { msg = "Не удалось прочитать: $it" }
                 }
             }
-            if (!Telegram.disabled) Note("Копия — файл rabstvo-yandexa-history-….json. Она также приходит в Telegram после каждой смены: если приложение придётся переустановить, " +
-                "скачайте последний такой файл из чата и восстановите его здесь.")
+            Note("Резервная копия сохраняется в выбранный файл.")
             Note("Отчёт парка уточняет реальное время заказов по номеру, добавляет прошлые смены, чаевые и оплаченные отмены. Повторная загрузка ничего не дублирует.")
             Heading("Экспорт для ИИ", Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -939,16 +940,14 @@ private fun EndDialog(s: State, shift: Shift, close: () -> Unit) {
     val t = timeOf(end, now + 60_000)?.takeIf { it > shift.start }
     FormDialog("Завершить смену?", "Завершить", t != null, {
         kopOf(fuel)?.takeIf { it > 0 }?.let { Store.addEntry(shift.id, FUEL, it, false) }
-        val after = Store.updateShift(shift.id) { it.copy(end = t, odoEnd = odo.toIntOrNull() ?: it.odoEnd, breaks = it.breaks.map { b -> if (b.to == null) b.copy(to = t) else b }) }
-        after.shifts.firstOrNull { it.id == shift.id }?.let { Telegram.send(after.finalReport(it)); Telegram.sendShiftCard(after, it) }
-        Telegram.sendFile("rabstvo-yandexa-history.json", Store.fullJson(after))
+        Store.updateShift(shift.id,reportEnd=true) { it.copy(end = t, odoEnd = odo.toIntOrNull() ?: it.odoEnd, breaks = it.breaks.map { b -> if (b.to == null) b.copy(to = t) else b }) }
         close()
     }, close) {
         Text("Чистыми ${rub(st.net)} из ${rub(shift.goal)} · ${st.orders} заказов · ${hm(st.elapsedSec)}")
         Field("Окончание, ЧЧ:ММ", end, { end = it }, number = false)
         Field("Топливо фактически, ₽ (пусто — оставить план ${rub(st.fuel)})", fuel, { fuel = it })
         Field("Одометр на конец, км (необязательно)", odo, { odo = it })
-        if (!Telegram.disabled) Note("Итоговый отчёт, картинка с графиком смены и резервная копия уйдут в Telegram.")
+        if (!Telegram.disabled) Note("В рабочем режиме итог смены попадёт в очередь Telegram.")
     }
 }
 
@@ -988,7 +987,7 @@ private fun OrderDialog(d: Dlg.OrderForm, close: () -> Unit) {
     FormDialog(if (o == null) "Новый заказ" else "Заказ", "Сохранить", f != null && p != null, {
         val now = System.currentTimeMillis()
         val t = timeOf(end, now + 60_000)
-        Store.mutate { s ->
+        Store.mutate(reportOrders=true) { s ->
             val saved = (o ?: Order(Store.newId(), d.shiftId, 0, 0, 0, 0, 0, source = "manual")).copy(
                 fare = f!!, service = sv, park = pk, other = ot, payout = p!!, tips = kopOf(tips),
                 number = number.trim().ifEmpty { null }, tariff = tariff.trim().ifEmpty { null }, payment = pay.trim().ifEmpty { null }, meters = kmv.replace(',', '.').toDoubleOrNull()?.let { (it * 1000).toInt() }, durationSec = durSec,
