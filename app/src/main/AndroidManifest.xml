@@ -32,6 +32,7 @@
             </intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/auto_service" />
         </service>
+        <service android:name=".DailyBackupJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="true" />
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

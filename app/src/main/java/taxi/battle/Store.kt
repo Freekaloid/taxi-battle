@@ -22,6 +22,8 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
     val lastOcr = MutableStateFlow("")
     private var db: SQLiteDatabase? = null
     private var working: () -> Boolean = { testReporting }
+    private lateinit var archive: BackupArchive
+    val backups = MutableStateFlow<List<BackupInfo>>(emptyList())
     private val seq = AtomicLong(0)
 
     fun newId(): Long = seq.updateAndGet { max(it + 1, System.currentTimeMillis()) }
@@ -41,6 +43,8 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
             val mode=ctx.getSharedPreferences("pilot_mode", Context.MODE_PRIVATE)
             working={ mode.getBoolean("working",false) }
         }
+        val archiveFile=if(databaseName=="taxi.db") File(ctx.noBackupFilesDir,"history-backups.db") else File(databaseName+".backups")
+        archive=BackupArchive(d,archiveFile)
         db = d
         val settings = d.rawQuery("SELECT v FROM kv WHERE k='settings'", null).use { if (it.moveToNext()) settings(JSONObject(it.getString(0))) else Settings() }
         state.value = State(settings, rows(d,"shifts", ::shift).sortedBy { it.start }, rows(d,"orders", ::order), rows(d,"entries", ::entry), rows(d,"loose", ::loose))
@@ -61,17 +65,37 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
             mutate { it.migrateLegacy(old, ::newId) }
             legacy.renameTo(File(legacy.path + ".migrated"))
         }.onFailure { lastOcr.value = "Не удалось перенести старую историю: $it" }
+        dailyCheck()
+        if(databaseName=="taxi.db") DailyBackupJob.schedule(ctx.applicationContext)
     }
 
     private fun <T> rows(db: SQLiteDatabase, table: String, decode: (JSONObject) -> T): List<T> =
-        db.rawQuery("SELECT json FROM $table ORDER BY id", null).use { cursor ->
-            buildList { while(cursor.moveToNext()) add(decode(JSONObject(cursor.getString(0)))) }
+        db.rawQuery("SELECT id,CASE WHEN length(CAST(json AS BLOB))<=524288 THEN json END FROM $table ORDER BY id",null).use { cursor ->
+            buildList {
+                while(cursor.moveToNext()) {
+                    val text=if(cursor.isNull(1)) largeDocument(db,table,cursor.getLong(0)) else cursor.getString(1)
+                    add(decode(JSONObject(text)))
+                }
+            }
         }
+
+    private fun largeDocument(db:SQLiteDatabase,table:String,id:Long):String {
+        val out=java.io.ByteArrayOutputStream()
+        do {
+            val chunk=db.rawQuery("SELECT substr(CAST(json AS BLOB),?,65536) FROM $table WHERE id=?",
+                arrayOf((out.size()+1).toString(),id.toString())).use { check(it.moveToFirst()); it.getBlob(0) }
+            out.write(chunk)
+        } while(chunk.size==65536)
+        return out.toString("UTF-8")
+    }
 
     internal fun close() { db?.close(); db = null }
 
     /** Единственный путь изменения данных: считает новое состояние и построчно пишет разницу в одной транзакции. */
-    @Synchronized fun mutate(reportOrders: Boolean=false, reportEnd: Boolean=false, f: (State) -> State): State {
+    @Synchronized fun mutate(reportOrders: Boolean=false, reportEnd: Boolean=false, f: (State) -> State): State =
+        change(reportOrders,reportEnd,false,f)
+
+    private fun change(reportOrders:Boolean,reportEnd:Boolean,restoring:Boolean,f:(State)->State):State {
         val old = state.value
         val new = f(old)
         if (new == old) return old
@@ -86,7 +110,7 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
                     val row = ContentValues().apply { put("id", k); put("json", json(v).toString()) }
                     check(d.insertWithOnConflict(t, null, row, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
                 }
-                for (k in before.keys - after.keys) d.delete(t, "id=?", arrayOf(k.toString()))
+                for (k in before.keys - after.keys) check(d.delete(t, "id=?", arrayOf(k.toString()))==1)
             }
             sync("shifts", old.shifts, new.shifts, { it.id }, ::json)
             sync("orders", old.orders, new.orders, { it.id }, ::json)
@@ -105,9 +129,20 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
                 val ended=old.active?.let { active -> new.shifts.singleOrNull { it.id==active.id && it.end!=null } }
                 if(ended!=null) event(d,"end:${ended.id}",new.shiftPage(ended,ended.end!!,"Итог смены"))
             }
-            if (old.settings != new.settings) d.insertWithOnConflict("kv", null, ContentValues().apply { put("k", "settings"); put("v", json(new.settings).toString()) }, SQLiteDatabase.CONFLICT_REPLACE)
+            if (old.settings != new.settings) check(d.insertWithOnConflict("kv", null, ContentValues().apply { put("k", "settings"); put("v", json(new.settings).toString()) }, SQLiteDatabase.CONFLICT_REPLACE)!=-1L)
+            val now=System.currentTimeMillis()
+            if(restoring) {
+                // Imported facts have already happened. Leave pending deliveries and all existing receipts intact.
+                fun receipt(key:String) = d.execSQL("INSERT OR IGNORE INTO telegram_events(event) VALUES(?)",arrayOf(key))
+                new.orders.forEach { receipt("order:${it.id}") }
+                new.shifts.filter { it.end!=null }.forEach { receipt("end:${it.id}") }
+                new.active?.let { receipt("interval:${it.id}:${(now-it.start)/(3*HOUR)}") }
+            }
+            if(new.copy(recent=null)!=old.copy(recent=null)) archive.automatic(d,new,now,true,
+                !restoring && old.shifts.any { sh -> sh.end==null && new.shifts.any { it.id==sh.id && it.end!=null } }) { fullJson(new) }
             d.setTransactionSuccessful()
         } finally { d.endTransaction() }
+        backups.value=archive.list(d)
         state.value = new
         return new
     }
@@ -128,8 +163,10 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
                 if(working()) orderEvent(database,added)
                 current.copy(orders = current.orders + added)
             }
+            if(added!=null) archive.automatic(database,updated,now,true,false) { fullJson(updated) }
             database.setTransactionSuccessful()
         } finally { database.endTransaction() }
+        backups.value=archive.list(database)
         state.value = updated
         return decision.code
     }
@@ -252,36 +289,87 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
     }
 
     /** Полная история одним файлом — резервная копия и анализ вне приложения. Токен Telegram сюда не попадает. */
-    fun fullJson(s: State = state.value): String = JSONObject()
+    private fun history(s:State): String = JSONObject()
         .put("app", "rabstvo-yandexa").put("format", 1)
         .put("exported_at_msk", dateIso(System.currentTimeMillis())).put("money_unit", "kopecks").put("settings", json(s.settings))
         .put("shifts", JSONArray(s.shifts.map(::json))).put("orders", JSONArray(s.orders.map(::json))).put("entries", JSONArray(s.entries.map(::json)))
         .put("loose", JSONArray(s.loose.map(::json))).toString(1)
 
-    // ---------- Восстановление из резервной копии ----------
-
-    /** Разбирает файл истории (fullJson, в том числе старых версий без «loose»). Бросает исключение, если файл не тот. */
-    fun parseBackup(text: String): State {
-        val j = JSONObject(text.removePrefix("\uFEFF").trim())
-        require(j.has("shifts") && j.has("orders")) { "это не файл истории приложения" }
-        fun <T> arr(k: String, f: (JSONObject) -> T) = j.optJSONArray(k)?.let { a -> List(a.length()) { f(a.getJSONObject(it)) } } ?: emptyList()
-        return State(
-            j.optJSONObject("settings")?.let { settings(it) } ?: Settings(),
-            arr("shifts") { shift(it) }.sortedBy { it.start }, arr("orders") { order(it) }, arr("entries") { entry(it) }, arr("loose") { loose(it) },
-        )
+    fun fullJson(s:State=state.value):String {
+        val history=history(s)
+        return JSONObject().put("app","rabstvo-yandexa").put("format",2)
+            .put("sha256",backupDigest(history)).put("history",history).toString()
     }
 
-    /**
-     * Заменяет все данные приложения содержимым копии. Текущие данные перед этим сохраняются во внутренний файл,
-     * чтобы ошибочное восстановление можно было откатить. Возвращает этот файл.
-     */
-    @Synchronized fun restore(ctx: Context, backup: State): File {
-        val safety = File(ctx.applicationContext.filesDir, "before-restore-${System.currentTimeMillis()}.json").apply { writeText(fullJson()) }
-        mutate { backup }
+    fun parseBackup(text:String):State {
+        val top=strictBackup(text)
+        require(top.opt("app")=="rabstvo-yandexa") { "Файл другого приложения" }
+        val version=top.opt("format")
+        val legacy=version==1L
+        require(legacy || version==2L) { "Несовместимая версия копии" }
+        val j=if(legacy) top else {
+            val payload=top.get("history") as String
+            require(backupDigest(payload)==top.get("sha256")) { "Не совпала контрольная сумма" }
+            strictBackup(payload)
+        }
+        require(j.opt("format")==1L && j.opt("app")=="rabstvo-yandexa" && j.opt("money_unit")=="kopecks")
+        fun <T> array(key:String,decode:(JSONObject)->T,encode:(T)->JSONObject):List<T> {
+            val a=j.getJSONArray(key)
+            return List(a.length()) { i ->
+                val row=a.getJSONObject(i)
+                decode(row).also { checkBackupTypes(row,encode(it),legacy) }
+            }
+        }
+        val raw=j.getJSONObject("settings")
+        val settings=settings(raw)
+        checkBackupTypes(raw,json(settings),false)
+        val state=State(settings,array("shifts",::shift,::json).sortedBy { it.start },array("orders",::order,::json),
+            array("entries",::entry,::json),if(legacy && !j.has("loose")) emptyList() else array("loose",::loose,::json))
+        fun unique(ids:List<Long>) = ids.all { it in 1 until Long.MAX_VALUE } && ids.distinct().size==ids.size
+        val ids=state.shifts.map { it.id }.toSet()
+        require(unique(state.shifts.map { it.id }) && unique(state.orders.map { it.id }) &&
+            unique(state.entries.map { it.id }) && unique(state.loose.map { it.id })) { "Повтор или ошибка идентификатора" }
+        require(state.orders.all { it.shiftId in ids } && state.entries.all { it.shiftId in ids } &&
+            state.loose.all { it.shiftId in ids }) { "Запись ссылается на отсутствующую смену" }
+        val numbers=state.orders.mapNotNull { it.number } + state.loose.map { it.d.number }
+        require(numbers.map { it.trim() }.distinct().size==numbers.size) { "Повтор номера заказа" }
+        require(settings.nightStartHour in 0..23 && settings.shiftHours in 1..24)
+        require(state.shifts.all { it.end==null || it.end>=it.start })
+        return state
+    }
+
+    @Synchronized fun dailyCheck(now:Long=System.currentTimeMillis()) {
+        val d=checkNotNull(db)
+        d.beginTransaction()
+        try {
+            archive.automatic(d,state.value,now,false,false) { fullJson() }
+            d.setTransactionSuccessful()
+        } finally { d.endTransaction() }
+        backups.value=archive.list(d)
+    }
+
+    @Synchronized fun createBackup():Long = snapshot("manual")
+
+    private fun snapshot(kind:String):Long {
+        val d=checkNotNull(db)
+        d.beginTransaction()
+        val id:Long
+        try {
+            id=archive.insert(d,state.value,System.currentTimeMillis(),kind,fullJson())
+            check(parseBackup(archive.read(d,id))==state.value.copy(recent=null))
+            d.setTransactionSuccessful()
+        } finally { d.endTransaction() }
+        backups.value=archive.list(d)
+        return id
+    }
+
+    @Synchronized fun archived(id:Long)=archive.read(checkNotNull(db),id)
+
+    @Synchronized fun restore(backup:State) {
+        val validated=parseBackup(fullJson(backup))
+        snapshot("before")
+        change(false,false,true) { validated }
         seq.set(maxOf(seq.get(), backup.run { (shifts.map { it.id } + orders.map { it.id } + entries.map { it.id } + loose.map { it.id }).maxOrNull() ?: 0 }))
-        return safety
     }
-
-    /** Последняя автоматическая копия «до восстановления», если есть. */
-    fun lastSafety(ctx: Context): File? = ctx.applicationContext.filesDir.listFiles { f -> f.name.startsWith("before-restore-") }?.maxByOrNull { it.name }
+    fun lastSafety(ctx:Context):File?=ctx.filesDir.listFiles { f -> f.name.startsWith("before-restore-") }?.maxByOrNull { it.name }
 }

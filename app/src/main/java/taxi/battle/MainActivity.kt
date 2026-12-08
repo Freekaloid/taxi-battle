@@ -1,5 +1,6 @@
 package taxi.battle
 
+import org.json.JSONObject
 import android.Manifest
 import android.content.Intent
 import android.os.Build
@@ -729,11 +730,11 @@ private fun SettingsTab(s: State) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val st = s.settings
-    var goalD by remember { mutableStateOf(rubField(st.goalWeekday)) }; var goalE by remember { mutableStateOf(rubField(st.goalWeekend)) }
-    var buy by remember { mutableStateOf(rubField(st.buyCost)) }; var fuel by remember { mutableStateOf(rubField(st.fuel)) }
-    var pb by remember { mutableStateOf(st.parkBoughtPct.toString()) }; var pn by remember { mutableStateOf(st.parkNormalPct.toString()) }
-    var night by remember { mutableStateOf(st.nightStartHour.toString()) }; var hours by remember { mutableStateOf(st.shiftHours.toString()) }
-    var cars by remember { mutableStateOf(st.cars.joinToString(", ")) }
+    var goalD by remember(st) { mutableStateOf(rubField(st.goalWeekday)) }; var goalE by remember(st) { mutableStateOf(rubField(st.goalWeekend)) }
+    var buy by remember(st) { mutableStateOf(rubField(st.buyCost)) }; var fuel by remember(st) { mutableStateOf(rubField(st.fuel)) }
+    var pb by remember(st) { mutableStateOf(st.parkBoughtPct.toString()) }; var pn by remember(st) { mutableStateOf(st.parkNormalPct.toString()) }
+    var night by remember(st) { mutableStateOf(st.nightStartHour.toString()) }; var hours by remember(st) { mutableStateOf(st.shiftHours.toString()) }
+    var cars by remember(st) { mutableStateOf(st.cars.joinToString(", ")) }
     var token by remember { mutableStateOf(Telegram.prefs(ctx).getString("token", "").orEmpty()) }
     val tg by Telegram.status.collectAsState()
     val ocr by Store.lastOcr.collectAsState()
@@ -752,38 +753,55 @@ private fun SettingsTab(s: State) {
             "Файл для ИИ сохранён. Отправьте его в чат ChatGPT или Claude целиком."
         }.getOrElse { "Не удалось сохранить: $it" }
     }
+    val copies by Store.backups.collectAsState()
+    var selected by rememberSaveable { mutableStateOf<Long?>(null) }
+    val chosen=copies.firstOrNull { it.id==selected }
+    var exportId by rememberSaveable { mutableStateOf<Long?>(null) }
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
-        if (uri != null) msg = runCatching { ctx.contentResolver.openOutputStream(uri)!!.use { it.write(Store.fullJson().toByteArray()) }; "Резервная копия сохранена в файл." }.getOrElse { "Не удалось сохранить: $it" }
+        if(uri!=null) scope.launch {
+            msg=runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val text=exportId?.let(Store::archived) ?: Store.fullJson()
+                Store.parseBackup(text)
+                requireNotNull(ctx.contentResolver.openOutputStream(uri,"wt")).use { it.write(text.toByteArray()) }
+            }; "Файл копии сохранён." }.getOrElse { "Не удалось экспортировать копию." }
+        }
     }
     var pending by remember { mutableStateOf<State?>(null) }
-    var undo by remember { mutableStateOf<java.io.File?>(null) }   // копия «до восстановления», которую сейчас возвращаем
-    val restorer = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if (uri != null) runCatching { Store.parseBackup(ctx.contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }) }
-            .onSuccess { pending = it }.onFailure { msg = "Не удалось прочитать копию: ${it.message ?: it}" }
+    var legacy by remember { mutableStateOf(false) }
+    fun preview(read:()->String) {
+        scope.launch {
+            runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val text=read()
+                Store.parseBackup(text) to (JSONObject(text.removePrefix("\uFEFF")).optInt("format")==1)
+            } }.onSuccess { (data,old) -> pending=data; legacy=old }
+                .onFailure { msg="Файл повреждён или несовместим. Текущая статистика сохранена." }
+        }
+    }
+    val restorer=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if(uri!=null) preview { requireNotNull(ctx.contentResolver.openInputStream(uri)).bufferedReader().use { it.readText() } }
     }
     pending?.let { b ->
-        fun about(x: State) = "${x.shifts.size} смен, ${x.orders.size} заказов" + (x.shifts.maxByOrNull { it.start }?.let { ", последняя смена ${date(it.start)}" } ?: "")
+        fun about(x: State) = "${x.shifts.size} смен, ${x.orders.size} заказов, ${x.entries.size} финансовых записей, ${x.loose.size} несвязанных деталей; цели ${rub(x.settings.goalWeekday)} / ${rub(x.settings.goalWeekend)}" + (x.shifts.maxByOrNull { it.start }?.let { ", последняя смена ${date(it.start)}" } ?: "")
         AlertDialog(
-            onDismissRequest = { pending = null; undo = null }, containerColor = PANEL, titleContentColor = INK, textContentColor = INK,
-            title = { Text(if (undo != null) "Вернуть данные до восстановления?" else "Восстановить из копии?", fontFamily = SERIF) },
+            onDismissRequest = { pending = null }, containerColor = PANEL, titleContentColor = INK, textContentColor = INK,
+            title = { Text("Восстановить из копии?", fontFamily = SERIF) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("В файле: ${about(b)}.")
                     Text("Сейчас в приложении: ${about(s)}.")
-                    Text(if (undo != null) "Данные вернутся к состоянию до восстановления; всё, что внесено после него, пропадёт."
-                        else "Все текущие данные будут заменены содержимым файла. Перед заменой они сохранятся внутри приложения, и восстановление можно будет отменить.", color = WARN)
+                    Text(if(legacy) "Старый формат: структура проверена, контрольной суммы в файле нет." else "Контрольная сумма и структура проверены.")
+                    Text("Текущая статистика будет сохранена отдельной копией, затем заменена данными файла.", color=WARN)
                     if (b.shifts.size < s.shifts.size || b.orders.size < s.orders.size) Text("В файле меньше данных, чем сейчас в приложении — проверьте, что это нужная копия.", color = BAD)
                 }
             },
             confirmButton = { TextButton({
-                runCatching { Store.restore(ctx, b) }.onSuccess { made ->
-                    // Откат: и использованная копия, и только что созданная больше не нужны — кнопка отката исчезает.
-                    undo?.let { it.delete(); made.delete() }
-                    msg = "Данные восстановлены: ${about(b)}."
-                }.onFailure { msg = "Не удалось восстановить: $it" }
-                pending = null; undo = null
+                pending=null
+                scope.launch {
+                    msg=runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) { Store.restore(b) }; "Восстановлено: ${about(b)}." }
+                        .getOrElse { "Восстановление не выполнено. Проверьте копию и свободное место." }
+                }
             }) { Text("Заменить данные", color = GOLD) } },
-            dismissButton = { TextButton({ pending = null; undo = null }) { Text("Отмена", color = DIM) } },
+            dismissButton = { TextButton({ pending = null }) { Text("Отмена", color = DIM) } },
         )
     }
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
@@ -824,16 +842,33 @@ private fun SettingsTab(s: State) {
             Heading("Данные", Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Secondary("Загрузить отчёт парка (CSV)") { picker.launch("*/*") }
-                Secondary("Сохранить резервную копию") { saver.launch("rabstvo-yandexa-history-${dateIso(System.currentTimeMillis()).substring(0, 10)}.json") }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Secondary("Восстановить из копии") { restorer.launch("*/*") }
-                val safety = remember(msg) { Store.lastSafety(ctx) }
-                if (safety != null) Secondary("Вернуть как было до восстановления") {
-                    runCatching { Store.parseBackup(safety.readText()) }.onSuccess { undo = safety; pending = it }.onFailure { msg = "Не удалось прочитать: $it" }
+            Heading("Резервные копии")
+            fun describe(c:BackupInfo):String {
+                val reason=when(c.kind) { "shift" -> "после смены"; "daily" -> "суточная"; "before" -> "до восстановления"; else -> "ручная" }
+                return "${dateIso(c.at)} · $reason · смен ${c.shifts}, заказов ${c.orders} · ${c.bytes} байт"
+            }
+            Note(copies.firstOrNull()?.let { "Последняя копия: ${describe(it)}" } ?: "Локальных копий пока нет.")
+            var expanded by remember { mutableStateOf(false) }
+            Box {
+                Secondary(chosen?.let(::describe) ?: "Текущая статистика") { expanded=true }
+                DropdownMenu(expanded,{expanded=false}) {
+                    DropdownMenuItem({Text("Текущая статистика")},{selected=null;expanded=false})
+                    copies.forEach { c -> DropdownMenuItem({Text(describe(c))},{selected=c.id;expanded=false}) }
                 }
             }
-            Note("Резервная копия сохраняется в выбранный файл.")
+            Secondary("Создать копию") { scope.launch {
+                runCatching { kotlinx.coroutines.withContext(Dispatchers.IO) { Store.createBackup() } }
+                    .onSuccess { selected=it;msg="Копия создана." }.onFailure { msg="Не удалось сохранить копию." }
+            } }
+            Secondary("Экспортировать файл") {
+                exportId=chosen?.id
+                saver.launch("rabstvo-yandexa-history-${dateIso(System.currentTimeMillis()).take(10)}.json")
+            }
+            Secondary("Восстановить из файла") { restorer.launch(arrayOf("*/*")) }
+            chosen?.let { c -> Secondary("Восстановить выбранную копию") { preview { Store.archived(c.id) } } }
+            Store.lastSafety(ctx)?.let { f -> Secondary("Открыть прежнюю копию до восстановления") { preview { f.readText() } } }
+            Note("Локально хранятся 30 последних автоматических копий. Для хранения вне планшета экспортируйте файл.")
             Note("Отчёт парка уточняет реальное время заказов по номеру, добавляет прошлые смены, чаевые и оплаченные отмены. Повторная загрузка ничего не дублирует.")
             Heading("Экспорт для ИИ", Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

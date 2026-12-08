@@ -27,10 +27,12 @@ class NavigationProbe : Instrumentation() {
         "Комфорт+","Создан","Выполнено","Комиссия","Стоимость поездки")
     private var storageToken: java.util.UUID? = null
     private var restart = false
+    private var backupsOnly=false
     private var storageOnly = false
     private var syntheticOnly = false
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        backupsOnly=arguments?.getString("backupsOnly")=="true"
         storageOnly = arguments?.getString("storageOnly") == "true"
         if(storageOnly) storageToken = java.util.UUID.fromString(arguments?.getString("storageToken"))
         restart = arguments?.getString("checkRestart") == "true"
@@ -39,6 +41,15 @@ class NavigationProbe : Instrumentation() {
     }
     override fun onStart() {
         val result = Bundle()
+        if(backupsOnly) {
+            try {
+                taxi.battle.verifyBackups(targetContext)
+                result.putString("backups","passed"); finish(-1,result)
+            } catch(e:Exception) {
+                result.putString("failure",e.javaClass.simpleName+"@"+e.stackTrace.take(5).joinToString { it.fileName+":"+it.lineNumber }); finish(0,result)
+            }
+            return
+        }
         if(storageOnly) {
             try {
                 taxi.battle.verifyCollectedStorage(targetContext,requireNotNull(storageToken),restart)
