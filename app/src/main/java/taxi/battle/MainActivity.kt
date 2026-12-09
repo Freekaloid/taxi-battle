@@ -45,7 +45,7 @@ private sealed interface Dlg {
     data class Report(val text: String) : Dlg
 }
 
-private val TABS = listOf(0 to "Смена", 2 to "Заказы", 5 to "Аналитика", 1 to "История", 6 to "Настройки")
+private val TABS = listOf(0 to "Смена", 2 to "Заказы", 1 to "История", 5 to "Аналитика", 6 to "Настройки")
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {

@@ -8,6 +8,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
@@ -17,13 +18,13 @@ import androidx.compose.ui.unit.sp
 @Composable
 private fun DashboardCard(modifier: Modifier = Modifier, compact:Boolean=false, content: @Composable ColumnScope.() -> Unit) {
     val shape=RoundedCornerShape(14.dp)
-    Column(modifier.background(PANEL,shape).border(1.dp,LINE,shape).padding(horizontal=14.dp,vertical=if(compact) 6.dp else 12.dp),
-        verticalArrangement=Arrangement.spacedBy(6.dp),content=content)
+    Column(modifier.background(PANEL,shape).border(1.dp,LINE,shape).padding(horizontal=14.dp,vertical=if(compact) 4.dp else 9.dp),
+        verticalArrangement=Arrangement.spacedBy(if(compact) 1.dp else 3.dp),content=content)
 }
 
 @Composable
 private fun Amount(value: String, color: Color, size: Int) {
-    Text(value,color=color,fontSize=size.sp,lineHeight=(size+4).sp,fontWeight=FontWeight.Bold)
+    Text(value,color=color,fontSize=size.sp,lineHeight=(size+4).sp,fontWeight=FontWeight.Bold,style=androidx.compose.ui.text.TextStyle(lineHeightStyle=LineHeightStyle(LineHeightStyle.Alignment.Center,LineHeightStyle.Trim.Both)))
 }
 
 @Composable
@@ -114,14 +115,14 @@ internal fun ActiveDashboard(s: State, sh: Shift, now: Long, select: (Order) -> 
                     else LineChart(listOf(Triple("Факт · выплаты",GOOD,mine.map { it.first to it.second/100f }))+
                         listOfNotNull(average.takeIf { it.isNotEmpty() }?.let { points ->
                             Triple("История · выплаты",GOLD,points.map{ it.first to it.second/100f })
-                        }),height=100.dp,startTime=sh.start)
+                        }),height=88.dp,startTime=sh.start)
                     Note(sh.historicalBaseline?.let { "Историческая норма ${rub(it)} · ${sh.histNormN} смен" } ?: "Для исторической нормы недостаточно данных")
                 }
                 DashboardCard(Modifier.fillMaxWidth()) {
                     Amount("Последние заказы",INK,20)
                     if(orders.isEmpty()) Note("Сохранённых заказов пока нет")
                     orders.takeLast(3).asReversed().forEach { o ->
-                        Row(Modifier.fillMaxWidth().clickable { select(o) }.heightIn(min=30.dp),verticalAlignment=Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().clickable { select(o) }.heightIn(min=27.dp),verticalAlignment=Alignment.CenterVertically) {
                             Note(o.endAt?.let(::clock) ?: "—",Modifier.weight(.65f))
                             Text(o.tariff ?: "—",Modifier.weight(1.4f),fontWeight=FontWeight.Bold)
                             Note(o.meters?.toLong()?.let(::km) ?: "—",Modifier.weight(.65f))
@@ -160,7 +161,7 @@ internal fun DashboardPreview() {
             DashboardBrand("Личная аналитика водителя")
             Note("Предпросмотр")
         }
-        DashboardTabs(listOf(0 to "Смена",2 to "Заказы",5 to "Аналитика",1 to "История",6 to "Настройки"),0) {}
+        DashboardTabs(listOf(0 to "Смена",2 to "Заказы",1 to "История",5 to "Аналитика",6 to "Настройки"),0) {}
         ShiftStatus(shift,now) {}
         ActiveDashboard(State(shifts=history+shift,orders=historicalOrders+orders),shift,now,{}) {}
     }
