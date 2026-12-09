@@ -34,13 +34,13 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 
 // Палитра и типографика из design/handoff: засечки для названий и крупных сумм, гротеск для подписей.
-val BG = Color(0xFF101918)
+val BG = Color(0xFF151719)
 val INK = Color(0xFFF5EFDF)
 val DIM = Color(0xFFB4C0B9)
 val GOLD = Color(0xFFE8C486)
-val PANEL = Color(0xFF1B2B27)
-val FIELD = Color(0xFF20302D)
-val LINE = Color(0xFF48534B)
+val PANEL = Color(0xFF202427)
+val FIELD = Color(0xFF292E32)
+val LINE = Color(0xFF393F44)
 val GOOD = Color(0xFF99C5A5)
 val WARN = Color(0xFFF1BE67)
 val BAD = Color(0xFFE5796B)
@@ -54,8 +54,8 @@ val SERIF = FontFamily.Serif
 
 @Composable fun Metric(label: String, value: String, modifier: Modifier = Modifier, color: Color = INK, size: TextUnit = 22.sp) =
     Column(modifier) {
-        Text(label, color = DIM, fontSize = 13.sp, maxLines = 1)
-        Text(value, color = color, fontSize = size, fontWeight = FontWeight.Bold, maxLines = 1)
+        Text(label, color = DIM, fontSize = 13.sp)
+        Text(value, color = color, fontSize = size, fontWeight = FontWeight.Bold)
     }
 
 @Composable fun Rule() = HorizontalDivider(color = LINE)
