@@ -117,7 +117,16 @@ class AutoService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(e: AccessibilityEvent?) {
-        if (job?.isActive != true || e == null) return
+        if (e == null) return
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            val foreground = rootInActiveWindow
+            val activePackage = foreground?.packageName?.toString()
+            @Suppress("DEPRECATION")
+            foreground?.recycle()
+            if (activePackage != null) button?.visibility =
+                if (activePackage == YP) android.view.View.VISIBLE else android.view.View.GONE
+        }
+        if (job?.isActive != true) return
         revision++
         val source = sourceOf(e.packageName, packageName)
         if (source == Source.OWN) lastOverlayActivity = now()
@@ -231,7 +240,7 @@ class AutoService : AccessibilityService() {
                 else -> false
             }
         }
-        runCatching { wm().addView(v, lp); button = v }.onFailure { toast("Не удалось показать кнопку: $it") }
+        runCatching { wm().addView(v, lp); button = v; v.visibility = android.view.View.GONE }.onFailure { toast("Не удалось показать кнопку: $it") }
     }
 
     private fun label(state: ButtonState) {

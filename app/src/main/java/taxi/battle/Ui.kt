@@ -34,17 +34,17 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.abs
 
 // Палитра и типографика из design/handoff: засечки для названий и крупных сумм, гротеск для подписей.
-val BG = Color(0xFF151719)
-val INK = Color(0xFFF5EFDF)
-val DIM = Color(0xFFB4C0B9)
-val GOLD = Color(0xFFE8C486)
-val PANEL = Color(0xFF202427)
+val BG = Color(0xFF101418)
+val INK = Color(0xFFEEF1F4)
+val DIM = Color(0xFFA6AFB9)
+val GOLD = Color(0xFFEDC66C)
+val PANEL = Color(0xFF1B222A)
 val FIELD = Color(0xFF292E32)
-val LINE = Color(0xFF393F44)
-val GOOD = Color(0xFF99C5A5)
+val LINE = Color(0xFF303841)
+val GOOD = Color(0xFF71D5A1)
 val WARN = Color(0xFFF1BE67)
-val BAD = Color(0xFFE5796B)
-val SERIF = FontFamily.Serif
+val BAD = Color(0xFFE17C7C)
+val SERIF = FontFamily.SansSerif
 
 @Composable fun Eyebrow(text: String, modifier: Modifier = Modifier) =
     Text(text.uppercase(), color = GOLD, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.7.sp, modifier = modifier)

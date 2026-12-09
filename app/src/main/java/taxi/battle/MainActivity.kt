@@ -36,6 +36,8 @@ import kotlinx.coroutines.launch
 
 private sealed interface Dlg {
     data class Start(val bought: Boolean) : Dlg
+    data class MarkTest(val shift:Shift) : Dlg
+    data object ChooseStart : Dlg
     data object End : Dlg
     data object EntryForm : Dlg
     data object EditStart : Dlg
@@ -48,11 +50,14 @@ private val TABS = listOf("Смена", "История", "Заказы", "Та�
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Store.init(this)
-        Telegram.start(this)
+        val demo = BuildConfig.DEBUG && intent.getBooleanExtra("dashboard_preview", false)
+        if (!demo) {
+            Store.init(this)
+            Telegram.start(this)
+        }
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = GOLD, onPrimary = Color(0xFF1B1407), background = BG, surface = PANEL, onBackground = INK, onSurface = INK, onSurfaceVariant = DIM, outline = LINE)) {
-                Surface(Modifier.fillMaxSize(), color = BG) { App() }
+                Surface(Modifier.fillMaxSize(), color = BG) { if(demo) DashboardPreview() else App() }
             }
         }
     }
@@ -78,11 +83,11 @@ private fun App() {
     LaunchedEffect(shift?.id) { if (shift != null) ctx.startForegroundService(Intent(ctx, WatchService::class.java)) }
     val t = maxOf(now, shift?.start ?: 0)
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 28.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 68.dp), verticalAlignment = Alignment.CenterVertically,
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(Modifier.weight(1f)) {
-                Text("Рабство Яндекса", fontFamily = SERIF, fontWeight = FontWeight.Bold, fontSize = 25.sp)
+                Text("🚕  Рабство Яндекса", fontFamily = SERIF, fontWeight = FontWeight.Bold, fontSize = 25.sp)
                 Note(if (shift == null) "Смена не открыта" else
                     "${if (shift.onBreak) "Перерыв" else "Смена открыта"} · с ${clock(shift.start)} · ${hm((t-shift.start)/1000)} · ${if (shift.bought) "Купленная смена" else "С комиссией"}",
                     Modifier.clickable(enabled = shift != null) { dlg = Dlg.EditStart })
@@ -94,15 +99,16 @@ private fun App() {
         }
         Rule()
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            TABS.forEachIndexed { i, name ->
-                Column(Modifier.clickable { tab = i }.heightIn(min = 48.dp).padding(horizontal = 14.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
+            listOf(0,2,1,5,3,4,6).forEach { i ->
+                val name=TABS[i]
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if(tab==i) GOLD.copy(alpha=.20f) else PANEL).clickable { tab = i }.heightIn(min = 44.dp).padding(horizontal = 4.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(name, color = if (tab == i) GOLD else DIM, fontSize = 16.sp, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal)
                     Box(Modifier.padding(top = 4.dp).height(2.dp).width(36.dp).background(if (tab == i) GOLD else Color.Transparent))
                 }
             }
         }
         Rule()
-        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 16.dp)) {
+        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp)) {
             when (tab) {
                 0 -> if (shift == null) StartPane(s, t) { dlg = it } else ShiftPane(s, shift, t) { dlg = it }
                 1 -> HistoryTab(s) { dlg = it }
@@ -116,6 +122,15 @@ private fun App() {
     }
 
     when (val d = dlg) {
+        is Dlg.MarkTest -> AlertDialog(onDismissRequest={dlg=null},containerColor=PANEL,title={Heading("Тип смены")},
+            text={Note("Тестовая смена сохраняется в истории и исключается из нормы и разбивки по часам.")},
+            confirmButton={TextButton({Store.updateShift(d.shift.id){it.copy(test=!it.test)};dlg=null}){
+                Text(if(d.shift.test) "Считать рабочей" else "Пометить тестовой")
+            }},dismissButton={TextButton({dlg=null}){Text("Отмена")}})
+        Dlg.ChooseStart -> AlertDialog(onDismissRequest={dlg=null},containerColor=PANEL,
+            title={Heading("Начать смену")}, text={Note("Выберите способ оплаты смены.")},
+            confirmButton={Primary("С комиссией"){dlg=Dlg.Start(false)}},
+            dismissButton={Secondary("Купленная смена"){dlg=Dlg.Start(true)}})
         is Dlg.Start -> StartDialog(s, d.bought) { dlg = null }
         Dlg.End -> shift?.let { EndDialog(s, it) { dlg = null } }
         Dlg.EntryForm -> shift?.let { EntryDialog(it.id) { dlg = null } }
@@ -143,40 +158,12 @@ private fun App() {
 
 @Composable
 private fun StartPane(s: State, now: Long, open: (Dlg) -> Unit) {
-    val st = s.settings
-    val goal = if (isWeekend(now)) st.goalWeekend else st.goalWeekday
-    val draft = Shift(0, null, st.cars.first(), now, null, now, false, 0, 0, goal)
-    val norm = s.histNorm(draft)
-    val best = s.buckets(null, now).filter { it.perHour != null }.maxByOrNull { it.perHour!! }
-    val done = s.shifts.filter { it.end != null }
-    val last = done.maxByOrNull { it.end!! }
-    val full = done.filter { it.end!! - it.start >= COMPARABLE_MS }
-    val top = full.maxByOrNull { s.stats(it, it.end!!).net }
-    val sameDay = s.avgNet { mskDow(it.start) == mskDow(now) }
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(40.dp)) {
-        Column(Modifier.weight(1.04f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            // Только что закрытая смена: итог прямо на главном экране, а не только в Telegram.
-            if (last != null && now - last.end!! < 12 * HOUR) ShiftSummary(s, last, open)
-            Eyebrow("План на " + listOf("понедельник", "вторник", "среду", "четверг", "пятницу", "субботу", "воскресенье")[mskDow(now)])
-            Text(rub(goal), fontFamily = SERIF, fontSize = 54.sp, lineHeight = 60.sp)
-            Note("Цель чистыми за ${st.shiftHours} часов" + if (isWeekend(now)) " · выходной" else "")
-            Panel {
-                Text(norm?.let { "Историческая норма: ${rub(it.first)} чистыми" } ?: "Исторической нормы пока нет", fontWeight = FontWeight.Bold)
-                Note(norm?.let { "Среднее по ${it.second} сопоставимым сменам от 6 часов" } ?: "Нужны завершённые смены от 6 часов — загрузите отчёт парка в настройках.")
-                sameDay?.let { Note("По ${listOf("понедельникам", "вторникам", "средам", "четвергам", "пятницам", "субботам", "воскресеньям")[mskDow(now)]} в среднем ${rub(it.first)} (${it.second} ${if (it.second == 1) "смена" else "смен"})") }
-                best?.let { Note("Лучшие часы по вашей статистике: ${BUCKETS[it.idx]} · ${rub(it.perHour!!)}/ч") }
-                last?.let { l -> Note("Последняя смена: ${date(l.start)} · ${rub(s.stats(l, l.end!!).net)} чистыми") }
-                top?.let { t -> Note("Лучший результат: ${date(t.start)} · ${rub(s.stats(t, t.end!!).net)} чистыми") }
-            }
-            Heading("Начать смену")
-            Note("Выберите способ оплаты смены.")
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Primary("С комиссией") { open(Dlg.Start(false)) }
-                Secondary("Купленная · ${rub(st.buyCost)}") { open(Dlg.Start(true)) }
-            }
-        }
-        Column(Modifier.weight(1f)) { ShiftList(s, 8, open) }
-    }
+    val working by AutoService.working.collectAsState()
+    val copies by Store.backups.collectAsState()
+    val prefs = Telegram.prefs(LocalContext.current)
+    ReadyDashboard(s,now,if(working) "Рабочий режим" else "Тестовый режим",
+        if(prefs.getBoolean("ownerVerified",false)) "Чат привязан" else "Не подключён",
+        copies.size,{open(Dlg.ChooseStart)}) { open(Dlg.Report(s.finalReport(it).replace(Regex("<[^>]+>"), ""))) }
 }
 
 /** Итог завершённой смены: деньги, темп, цель и норма, место среди прошлых смен. */
@@ -210,99 +197,22 @@ private fun ShiftSummary(s: State, sh: Shift, open: (Dlg) -> Unit) {
 
 @Composable
 private fun ShiftPane(s: State, shift: Shift, now: Long, open: (Dlg) -> Unit) {
-    val st = s.stats(shift, now)
-    val fc = s.forecast(shift, now)
-    val os = s.ordersOf(shift)
-    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-        Column(Modifier.weight(1.04f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(36.dp)) {
-                Column {
-                    Eyebrow("После учтённых расходов" + if (st.preliminary) " · предварительно" else "")
-                    Text(rub(st.net), fontFamily = SERIF, fontSize = 76.sp, lineHeight = 80.sp, color = if (st.net < 0) DIM else INK)
-                }
-                Column(Modifier.padding(bottom = 12.dp)) {
-                    Metric("После удержаний", rub(st.income), size = 30.sp)
-                    Metric("В час", st.perHour?.let { rub(it) } ?: "—", size = 30.sp)
-                }
-            }
-            Panel(GOLD) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Metric("Выручка",rubK(st.gross),Modifier.weight(1f),GOOD)
-                    Metric("Учтённые расходы",rubK(st.costs),Modifier.weight(1f),BAD)
-                    Metric("Общий пробег",st.odoKm?.let { "$it км" } ?: "—",Modifier.weight(1f))
-                }
-            }
-            Note("Выручка ${rub(st.gross)} · топливо ${rub(st.fuel)}" + (if (st.fuelActual) "" else " (план)") + (if (st.buyCost > 0) " · смена ${rub(st.buyCost)}" else "") + (if (st.otherCosts > 0) " · прочие расходы ${rub(st.otherCosts)}" else ""))
-
-            fun knownAmounts(values: List<Long?>): String {
-                val known = values.filterNotNull()
-                return if(known.isEmpty()) "—" else rubK(known.sum()) + if(known.size < values.size) " (частично)" else ""
-            }
-            Note("Сервис ${rubK(st.service)} · парк ${rubK(st.park)} · налог ${knownAmounts(os.map { it.tax })} · чаевые по заказам ${knownAmounts(os.map { it.tips })}")
-            val status = when { st.timeSuspect -> "Проверьте время начала смены"; fc == null -> "Мало данных для прогноза"; fc.onTrack -> "Идём по плану"; else -> "Отстаём от плана" }
-            Panel(if (fc?.onTrack == true) GOOD else WARN) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(status, fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                    Text(pctOf(st.net,shift.goal)?.let(::pct1) ?: "Цель не задана", fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                }
-                if (shift.goal > 0) LinearProgressIndicator(progress = { (st.net.toFloat() / shift.goal).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(6.dp), color = GOLD, trackColor = LINE)
-                if (shift.goal > 0) Note("Цель чистыми · ${rub(shift.goal)} · осталось ${rub(maxOf(0L, shift.goal - st.net))}" )
-                Note(shift.historicalBaseline?.let { "Историческая норма ${rubK(it)} · ${shift.histNormN} смен" } ?: "Для исторической нормы пока мало смен")
-                if (st.timeSuspect) Text("Поездок (${hm(st.rideSec)}) больше, чем длится смена. Нажмите на время смены в шапке и поправьте начало.", color = WARN)
-                else if (fc != null) {
-                    Text(
-                        "Прогноз к ${clock(shift.plannedEnd)} · ${rub(fc.netAtEnd)} чистыми (${pct1(fc.goalPct)})" +
-                            (if (!fc.onTrack && fc.needPerHour != null) " · до конца смены нужно ${rub(fc.needPerHour)}/ч" else ""), fontSize = 17.sp,
-                    )
-                    if (fc.pessNet != null && fc.optNet != null) Note("Сценарии по ${fc.scenarioN} сменам: ${rub(fc.pessNet)} – ${rub(fc.optNet)}" + if (fc.scenarioN < 10) " (условно)" else "")
-                } else Note("Прогноз появится после 45 минут смены и двух заказов.")
-            }
-            Row { Metric("Чистыми / ч", st.netPerHour?.let { rub(it) } ?: "—", Modifier.weight(1f)); Metric("Заказы", "${st.orders}", Modifier.weight(1f)); Metric("Средний чек", st.avgCheck?.let { rub(it) } ?: "—", Modifier.weight(1f)); Metric("Пробег с пасс.", os.takeIf { it.isNotEmpty() && it.all { o -> o.meters!=null } }?.let { km(st.meters) } ?: "—", Modifier.weight(1f)) }
-            Row { Metric("С пассажиром", hm(st.rideSec), Modifier.weight(1f)); Metric("Вне поездок", hm(st.outsideSec), Modifier.weight(1f), WARN); Metric("Загрузка", st.loadPct?.let { pct1(it) } ?: "—", Modifier.weight(1f)); Metric("Удержано", st.totalPct?.let { pct1(it) } ?: "—", Modifier.weight(1f)) }
-            SplitBar(st.rideSec, st.outsideSec)
-            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Primary("+ Заказ") { open(Dlg.OrderForm(null, shift.id)) }
-                Secondary("Расход / доход") { open(Dlg.EntryForm) }
-                Secondary(if (shift.onBreak) "Продолжить" else "Перерыв", color = if (shift.onBreak) WARN else INK) { Store.toggleBreak(System.currentTimeMillis()) }
-                Secondary("Завершить смену") { open(Dlg.End) }
-            }
+    var selected by remember { mutableStateOf<Order?>(null) }
+    ActiveDashboard(s,shift,now,{ selected=it }) {
+        Primary("+ Заказ") { open(Dlg.OrderForm(null,shift.id)) }
+        Secondary("Расход / доход") { open(Dlg.EntryForm) }
+        Secondary(if(shift.onBreak) "Продолжить" else "Перерыв") { Store.toggleBreak(System.currentTimeMillis()) }
+        Secondary("Завершить") { open(Dlg.End) }
+        s.loose.lastOrNull { it.shiftId==shift.id }?.let { pending ->
+            Secondary("Детали без суммы") { open(Dlg.OrderForm(null,shift.id,pending)) }
         }
-        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            item {
-                val peers = s.peers(shift).size
-                val until = maxOf(now, shift.plannedEnd) - shift.start
-                val mine = s.curve(shift, now - shift.start).map { it.first to it.second / 100f }
-                val avg = s.avgCurve(shift, until).map { it.first to it.second / 100f }
-                Heading("Накопленная выплата по заказам")
-                if (os.any { it.endAt == null }) Note("Заказы без времени (загружены задним числом) на график не попадают.")
-                if (avg.isEmpty() && os.none { it.endAt != null }) Note("График появится после первых заказов. Для сравнения нужны прошлые смены.")
-                else LineChart(listOfNotNull(Triple("факт · эта смена", GOOD, mine), if (avg.isEmpty()) null else Triple("среднее по $peers сменам", DIM, avg)), Modifier.padding(top = 6.dp))
-                Heading("Удержания и учтённые расходы")
-                val costs = listOf(st.service, st.park, st.other, st.fuel, st.buyCost, st.otherCosts)
-                if (costs.any { it > 0 }) Bars(
-                    listOf("Сервис","Парк","Прочие","Топливо","Покупка","Расходы"),
-                    costs.map { it/100f },height=120.dp,
-                    color={ i,_ -> if (i==3 && !st.fuelActual) GOLD else BAD })
-                Note(if (st.fuelActual) "Расходы по записям смены" else "Топливо по плану отмечено золотистым")
-                Text(s.comment(shift, now, null), Modifier.padding(vertical = 10.dp), fontSize = 16.sp)
-                Rule()
-                Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Bottom) {
-                    Heading("Журнал заказов"); Note("${os.size} заказов · суммы после удержаний")
-                }
-            }
-            items(s.loose.count { it.shiftId == shift.id }) { i ->
-                val l = s.loose.filter { it.shiftId == shift.id }[i]
-                Row(Modifier.fillMaxWidth().clickable { open(Dlg.OrderForm(null, shift.id, l)) }.padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Column { Text("Детали без суммы · №${l.d.number}", color = WARN); Note("Нажмите, чтобы ввести суммы") }
-                    Text(clock(l.at))
-                }
-            }
-            items(os.size) { i ->
-                val index=os.lastIndex-i
-                var expanded by rememberSaveable(os[index].id) { mutableStateOf(false) }
-                OrderRow(shift,os,index,open,expanded,{ expanded=!expanded }) { OrderCard(s,os[index],s.gaps(),shift,open) }
-            }
-        }
+    }
+    selected?.let { order ->
+        AlertDialog(onDismissRequest={selected=null},containerColor=PANEL,
+            confirmButton={TextButton({selected=null}){Text("Закрыть")}},
+            text={Column(Modifier.verticalScroll(rememberScrollState())) {
+                OrderCard(s,order,s.gaps(),shift) { selected=null; open(it) }
+            }})
     }
 }
 
@@ -406,6 +316,7 @@ private fun ShiftList(s: State, limit: Int, open: (Dlg) -> Unit, filter: (Shift)
                         Text((sh.number?.let { "№$it · " } ?: "") + date(sh.start) + if (sh.bought) " · купленная" else "", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         Note("${st.orders} заказов · ${if(st.orders>0 && s.ordersOf(sh).all { it.meters!=null }) km(st.meters) else "— км"} · ${hm(st.elapsedSec)}" + (st.netPerHour?.let { " · ${rubK(it)}/ч после расходов" } ?: ""))
                     }
+                    TextButton({open(Dlg.MarkTest(sh))}) { Text(if(sh.test) "Тестовая" else "Пометить") }
                     Text(rub(st.net), fontSize = 20.sp, fontWeight = FontWeight.Bold, color = if (st.net >= sh.goal) GOOD else INK)
                 }
                 Rule()

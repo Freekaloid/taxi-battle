@@ -89,7 +89,7 @@ fun State.stats(shift: Shift, now: Long): ShiftStats {
 
 /** Завершённые смены до данной, пригодные для нормы и сравнений. */
 fun State.comparable(shift: Shift): List<Shift> = shifts.filter {
-    it.id != shift.id && it.end != null && it.end <= shift.start && it.end - it.start >= COMPARABLE_MS
+    !it.test && it.id != shift.id && it.end != null && it.end <= shift.start && it.end - it.start >= COMPARABLE_MS
 }
 
 /** Сначала такие же (машина и день/ночь); если их меньше трёх — все сопоставимые. */
@@ -439,7 +439,7 @@ data class Bucket(val idx: Int, val workedSec: Long, val rideSec: Long, val inco
     val gross: Long = 0, val meters: Long? = null, val pickup: Long? = null, val wait: Long? = null,
     val observedHours: Boolean = true) {
     val avgCheck get() = rate(gross,1,orders.toLong())
-    val perHour get() = if (observedHours && workedSec >= 1800) income * 3600 / workedSec else null   // меньше получаса работы — не показатель
+    val perHour get() = if (observedHours && orders > 0 && workedSec >= 1800) income * 3600 / workedSec else null   // меньше получаса работы — не показатель
     val loadPct get() = if (observedHours && workedSec > 0) rideSec * 100.0 / workedSec else null
 }
 
@@ -478,7 +478,7 @@ private fun State.cells(type: Int?, now: Long, size: Int, key: (Long) -> Int): L
     val receipts = List(size) { mutableListOf<Order>() }
     for (s in shifts) {
         if (type != null && dayType(s.start) != type) continue
-        if (hasUntimed(s)) continue
+        if (s.test || hasUntimed(s)) continue
         val end = s.end ?: now
         slices(s.start, end) { t, sec ->
             worked[key(t)] += sec

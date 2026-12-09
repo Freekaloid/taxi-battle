@@ -260,12 +260,13 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
         .set("plannedEnd", s.plannedEnd).set("bought", s.bought).set("buyCost", s.buyCost).set("plannedFuel", s.plannedFuel).set("goal", s.goal)
         .set("histNorm", s.histNorm).set("histNormN", s.histNormN).set("odoStart", s.odoStart).set("odoEnd", s.odoEnd).set("imported", s.imported)
         .set("breaks", JSONArray(s.breaks.map { JSONObject().set("from", it.from).set("to", it.to) }))
+        .apply { if (s.test) put("test",true) }
 
     private fun shift(j: JSONObject) = Shift(
         j.getLong("id"), j.optIntOrNull("number"), j.getString("car"), j.getLong("start"), j.optLongOrNull("end"), j.getLong("plannedEnd"), j.getBoolean("bought"),
         j.getLong("buyCost"), j.getLong("plannedFuel"), j.getLong("goal"), j.optLongOrNull("histNorm"), j.optInt("histNormN"), j.optIntOrNull("odoStart"), j.optIntOrNull("odoEnd"),
         j.optJSONArray("breaks")?.let { a -> List(a.length()) { i -> a.getJSONObject(i).let { Break(it.getLong("from"), it.optLongOrNull("to")) } } } ?: emptyList(),
-        j.optBoolean("imported"),
+        j.optBoolean("imported"), j.optBoolean("test"),
     )
 
     fun json(e: Entry): JSONObject = JSONObject().set("id", e.id).set("shiftId", e.shiftId).set("kind", e.kind).set("amount", e.amount).set("income", e.income).set("at", e.at)
