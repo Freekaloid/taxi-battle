@@ -51,9 +51,7 @@ class MainActivity : ComponentActivity() {
         Store.init(this)
         Telegram.start(this)
         setContent {
-            MaterialTheme(colorScheme = darkColorScheme(primary = GOLD, onPrimary = Color(0xFF1B1407), background = BG, surface = PANEL, onBackground = INK, onSurface = INK, onSurfaceVariant = DIM, outline = LINE)) {
-                Surface(Modifier.fillMaxSize(), color = BG) { App() }
-            }
+            TaxiTheme { App() }
         }
     }
 }

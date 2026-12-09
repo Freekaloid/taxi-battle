@@ -46,6 +46,25 @@ val WARN = Color(0xFFF1BE67)
 val BAD = Color(0xFFE17C7C)
 val SERIF = FontFamily.SansSerif
 
+@Composable
+internal fun TaxiTheme(content: @Composable () -> Unit) {
+    val colors=darkColorScheme(
+        primary=GOLD,onPrimary=BG,primaryContainer=PANEL,onPrimaryContainer=GOLD,inversePrimary=GOLD,
+        secondary=GOOD,onSecondary=BG,secondaryContainer=PANEL,onSecondaryContainer=INK,
+        tertiary=GOLD,onTertiary=BG,tertiaryContainer=PANEL,onTertiaryContainer=INK,
+        background=BG,onBackground=INK,surface=PANEL,onSurface=INK,
+        surfaceVariant=PANEL,onSurfaceVariant=DIM,surfaceTint=Color.Transparent,
+        surfaceDim=BG,surfaceBright=PANEL,surfaceContainerLowest=BG,surfaceContainerLow=PANEL,
+        surfaceContainer=PANEL,surfaceContainerHigh=PANEL,surfaceContainerHighest=PANEL,
+        inverseSurface=INK,inverseOnSurface=BG,error=BAD,onError=BG,errorContainer=PANEL,onErrorContainer=BAD,
+        outline=LINE,outlineVariant=LINE)
+    MaterialTheme(colorScheme=colors) {
+        CompositionLocalProvider(LocalTonalElevationEnabled provides false) {
+            Surface(Modifier.fillMaxSize(),color=BG,contentColor=INK,content=content)
+        }
+    }
+}
+
 @Composable fun Eyebrow(text: String, modifier: Modifier = Modifier) =
     Text(text.uppercase(), color = GOLD, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.7.sp, modifier = modifier)
 
@@ -69,7 +88,7 @@ val SERIF = FontFamily.SansSerif
 
 @Composable fun Primary(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) =
     Button(onClick, modifier.heightIn(min = 52.dp), enabled = enabled, shape = RoundedCornerShape(6.dp),
-        colors = ButtonDefaults.buttonColors(containerColor = GOLD, contentColor = Color(0xFF1B1407))) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
+        colors = ButtonDefaults.buttonColors(containerColor = GOLD, contentColor = BG)) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
 
 @Composable fun Secondary(text: String, modifier: Modifier = Modifier, color: Color = INK, onClick: () -> Unit) =
     OutlinedButton(onClick, modifier.heightIn(min = 52.dp), shape = RoundedCornerShape(6.dp),
@@ -164,8 +183,7 @@ private fun paint(color: Color, size: Float, right: Boolean = false, center: Boo
                         lineTo(left+w*pts.first().first/maxX,bottom)
                         close()
                     }
-                    drawPath(filled,androidx.compose.ui.graphics.Brush.verticalGradient(
-                        listOf(color.copy(alpha=.28f),color.copy(alpha=.06f)),endY=bottom))
+                    drawPath(filled,color.copy(alpha=.18f))
                 }
                 drawPath(path, color, style = Stroke(2.5.dp.toPx(),pathEffect=if(startTime!=null && index>0) dash else null))
                 pts.last().let { (x, y) -> drawCircle(color, 5.dp.toPx(), Offset(left + w * x / maxX, bottom - bottom * 0.94f * y / maxY)) }

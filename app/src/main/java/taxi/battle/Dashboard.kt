@@ -62,8 +62,15 @@ internal fun ReadyDashboard(s: State, now: Long, mode: String, telegram: String,
             }
         }
         Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            listOf("Помощник" to mode,"Telegram" to telegram,"Резервные копии" to "Копий · $copies").forEach { (label,value) ->
-                DashboardCard(Modifier.weight(1f)){ Metric(label,value,size=18.sp) }
+            listOf(Triple("Помощник",mode,"◉"),Triple("Telegram",telegram,"➤"),
+                Triple("Резервные копии","Копий · $copies","▤")).forEachIndexed { index,(label,value,icon) ->
+                DashboardCard(Modifier.weight(1f)) {
+                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
+                        Text(icon,color=if(index==0) GOOD else GOLD,fontSize=24.sp)
+                        VerticalDivider(Modifier.height(32.dp),color=LINE)
+                        Metric(label,value,size=18.sp)
+                    }
+                }
             }
         }
         Spacer(Modifier.height(4.dp))
@@ -143,7 +150,7 @@ internal fun DashboardTabs(tabs: List<Pair<Int,String>>, selected: Int, select: 
         tabs.forEach { (id,label) ->
             val active=id==selected
             val shape=RoundedCornerShape(12.dp)
-            Box(Modifier.weight(1f).heightIn(min=44.dp).background(if(active) GOLD.copy(alpha=.20f) else PANEL,shape)
+            Box(Modifier.weight(1f).heightIn(min=44.dp).background(if(active) androidx.compose.ui.graphics.lerp(PANEL,GOLD,.14f) else PANEL,shape)
                 .border(1.dp,if(active) GOLD else LINE,shape)
                 .clickable { select(id) }.padding(horizontal=5.dp,vertical=8.dp),
                 contentAlignment=Alignment.Center) {

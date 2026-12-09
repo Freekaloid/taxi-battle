@@ -1,6 +1,14 @@
 package taxi.battle
 
 import androidx.compose.runtime.Composable
+import androidx.activity.compose.setContent
+
+class DashboardPreviewActivity : androidx.activity.ComponentActivity() {
+    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { TaxiTheme { DashboardPreview() } }
+    }
+}
 
 @Composable
 internal fun DashboardPreview() {
@@ -21,9 +29,7 @@ internal fun DashboardPreview() {
     val historicalOrders=history.flatMap { old -> (1..5).map { hour ->
         Order(old.id*10+hour,old.id,88000,0,0,0,88000,endAt=old.start+hour*HOUR)
     } }
-    androidx.compose.material3.Surface(color=BG) {
-        DashboardShell(shift,now,0,{}, {},headerActions={Note("Предпросмотр")}) {
-            ActiveDashboard(State(shifts=history+shift,orders=historicalOrders+orders),shift,now,{}) {}
-        }
+    DashboardShell(shift,now,0,{}, {},headerActions={Note("Предпросмотр")}) {
+        ActiveDashboard(State(shifts=history+shift,orders=historicalOrders+orders),shift,now,{}) {}
     }
 }
