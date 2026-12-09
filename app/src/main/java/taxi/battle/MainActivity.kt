@@ -838,7 +838,7 @@ private fun SettingsTab(s: State) {
                     Secondary("Отправить выгрузку в Telegram") { Telegram.sendExport(); msg = "Файлы поставлены в очередь отправки." }
                 }
                 if (tg.isNotEmpty()) Note(tg)
-                Note("В личном чате используйте /status, /last или /stats.")
+                Note("Отправьте /menu в личном чате с ботом. Кнопки откроют текущую смену, историю заказов и статистику.")
             }
             Heading("Данные", Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -18,7 +18,8 @@ import kotlin.concurrent.thread
  */
 internal fun BotPage.markup(): JSONObject {
     val rows=org.json.JSONArray()
-    buttons.chunked(2).forEach { row ->
+    val layout = buttons.take(fullWidthRows).map { listOf(it) } + buttons.drop(fullWidthRows).chunked(2)
+    layout.forEach { row ->
         rows.put(org.json.JSONArray(row.map { (name,data) -> JSONObject().put("text",name).put("callback_data",data) }))
     }
     return JSONObject().put("inline_keyboard",rows)
@@ -167,12 +168,14 @@ object Telegram {
         when (cmd) {
             "/status", "/report" -> Store.enqueue((if(cmd=="/report" && last!=null) s.shiftPage(last,now) else s.botPage("shift",now)!!).message())
             "/last" -> Store.enqueue((s.orders.maxByOrNull { it.sortKey }?.let { orderPage(it) } ?: BotPage("Заказов пока нет.",emptyList())).message())
-            "/stats","/start","/history","/compare","/week" -> Store.enqueue(s.botPage(if(cmd=="/week") "week" else "today",now)!!.message())
+            "/start","/menu" -> Store.enqueue(s.botPage("menu",now)!!.message())
+            "/history" -> Store.enqueue(s.botPage("history",now)!!.message())
+            "/stats","/compare","/week" -> Store.enqueue(s.botPage(if(cmd=="/week") "week" else "today",now)!!.message())
             "/export" -> sendExport()
             "/ai" -> sendAiExport()
             "/chart" -> last?.let { sendShiftCard(s, it) } ?: send("Смен пока нет.")
             "/heat" -> sendPhoto("heat.png", "🗓 Неделя по часам: ₽ после удержаний за час работы") { Charts.heat(s, now) }
-            else -> send("Команды: /status — смена, /last — заказ, /stats — моя статистика, /export — файлы.")
+            else -> send("Откройте /menu для просмотра смены, заказов и статистики. Файлы доступны через /export.")
         }
         wake.release()
     }

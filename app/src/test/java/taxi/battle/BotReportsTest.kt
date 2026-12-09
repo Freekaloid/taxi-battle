@@ -10,7 +10,7 @@ class BotReportsTest {
         val page=orderPage(order)
         for(part in listOf("Комфорт+ · 730,87 ₽","1 050 ₽","319,13 ₽ (30,4%)","24 км","0:25:40","0:29:56","1 465 ₽/ч","30,45 ₽/км"))
             assertTrue(part,page.text.contains(part))
-        assertEquals(listOf("detail:1","shift","today"),page.buttons.map { it.second })
+        assertEquals(listOf("detail:1","shift","today","history"),page.buttons.map { it.second })
     }
     @Test fun detailShowsNestedFeesOnlyOnceInTotal() {
         val page=orderPage(order,true)
@@ -24,5 +24,16 @@ class BotReportsTest {
         assertTrue(text.contains("—/ч")); assertTrue(text.contains("—/км"))
         assertTrue(s.botPage("closed",0)!!.text.contains("недостаточно истории"))
         assertNull(s.botPage("foreign:42",0))
+    }
+    @Test fun historyOpensOlderReceiptAndHandlesMissingData() {
+        val state=State(orders=(1L..6L).map { order.copy(id=it,endAt=it*1000) })
+        val menu=state.botPage("menu",0)!!
+        val first=state.botPage(menu.buttons.single { it.first=="Заказы" }.second,0)!!
+        assertEquals(listOf("order:6","order:5","order:4","order:3","order:2","history:1","menu"),first.buttons.map { it.second })
+        val older=state.botPage("history:1",0)!!
+        assertEquals(listOf("order:1","history:0","menu"),older.buttons.map { it.second })
+        assertTrue(state.botPage(older.buttons.first().second,0)!!.text.contains("730,87 ₽"))
+        assertNull(state.botPage("history:-1",0))
+        assertTrue(State().botPage("history",0)!!.text.contains("Пока нет"))
     }
 }
