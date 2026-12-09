@@ -133,34 +133,47 @@ private fun paint(color: Color, size: Float, right: Boolean = false, center: Boo
 }
 
 /** Линии по общей шкале; ось X — часы от начала смены. */
-@Composable fun LineChart(series: List<Triple<String, Color, List<Pair<Float, Float>>>>, modifier: Modifier = Modifier, unit: String = "₽", height: Dp = 190.dp) {
+@Composable fun LineChart(series: List<Triple<String, Color, List<Pair<Float, Float>>>>, modifier: Modifier = Modifier, unit: String = "₽", height: Dp = 190.dp, startTime: Long? = null) {
     val maxX = series.flatMap { it.third }.maxOfOrNull { it.first }?.coerceAtLeast(1f) ?: 1f
     val maxY = series.flatMap { it.third }.maxOfOrNull { it.second }?.coerceAtLeast(1f) ?: 1f
     Column(modifier) {
         Canvas(Modifier.fillMaxWidth().height(height)) {
             val left = 64.dp.toPx(); val bottom = size.height - 22.dp.toPx(); val w = size.width - left
             val ts = 12.sp.toPx()
-            for (i in 0..2) {
-                val y = bottom - bottom * i / 2 * 0.94f
-                drawLine(LINE, Offset(left, y), Offset(size.width, y), 1f)
-                drawContext.canvas.nativeCanvas.drawText("%,.0f".format(maxY * i / 2).replace(',', ' ') + " $unit", left - 8.dp.toPx(), y + ts / 3, paint(DIM, ts, right = true))
+            val divisions=if(startTime==null) 2 else 3
+            val dash=androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(),4.dp.toPx()))
+            for (i in 0..divisions) {
+                val y = bottom - bottom * i / divisions * 0.94f
+                drawLine(LINE, Offset(left, y), Offset(size.width, y), 1f,pathEffect=if(startTime!=null && i>0) dash else null)
+                drawContext.canvas.nativeCanvas.drawText("%,.0f".format(maxY * i / divisions).replace(',', ' ') + " $unit", left - 8.dp.toPx(), y + ts / 3, paint(DIM, ts, right = true))
             }
             val step = if (maxX > 8) 2 else 1
-            for (h in 0..maxX.toInt() step step) drawContext.canvas.nativeCanvas.drawText("$h ч", left + w * h / maxX, size.height - 4.dp.toPx(), paint(DIM, ts, center = true))
-            for ((_, color, pts) in series) {
+            for (h in 0..maxX.toInt() step step) drawContext.canvas.nativeCanvas.drawText(startTime?.let { clock(it+h*HOUR) } ?: "$h ч", left + w * h / maxX, size.height - 4.dp.toPx(), paint(DIM, ts, center = true))
+            for ((index, seriesItem) in series.withIndex()) {
+                val (_,color,pts)=seriesItem
                 if (pts.size < 2) continue
                 val path = Path()
                 pts.forEachIndexed { i, (x, y) ->
                     val px = left + w * x / maxX; val py = bottom - bottom * 0.94f * y / maxY
                     if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
                 }
-                drawPath(path, color, style = Stroke(3.dp.toPx()))
+                if(startTime!=null && index==0) {
+                    val filled=Path().apply {
+                        addPath(path)
+                        lineTo(left+w*pts.last().first/maxX,bottom)
+                        lineTo(left+w*pts.first().first/maxX,bottom)
+                        close()
+                    }
+                    drawPath(filled,androidx.compose.ui.graphics.Brush.verticalGradient(
+                        listOf(color.copy(alpha=.28f),color.copy(alpha=.06f)),endY=bottom))
+                }
+                drawPath(path, color, style = Stroke(2.5.dp.toPx(),pathEffect=if(startTime!=null && index>0) dash else null))
                 pts.last().let { (x, y) -> drawCircle(color, 5.dp.toPx(), Offset(left + w * x / maxX, bottom - bottom * 0.94f * y / maxY)) }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
             for ((name, color, _) in series) Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(12.dp).background(color)); Text("  $name", color = DIM, fontSize = 13.sp)
+                Box(Modifier.size(12.dp).background(color, RoundedCornerShape(50))); Text("  $name", color = DIM, fontSize = 13.sp)
             }
         }
     }

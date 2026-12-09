@@ -86,20 +86,17 @@ private fun App() {
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Column(Modifier.weight(1f)) {
-                Text("🚕  Рабство Яндекса", fontFamily = SERIF, fontWeight = FontWeight.Bold, fontSize = 25.sp)
-                Note(if (shift == null) date(t) else
-                    "${if (shift.onBreak) "Перерыв" else "Смена открыта"} · с ${clock(shift.start)} · ${hm((t-shift.start)/1000)} · ${if (shift.bought) "Купленная смена" else "С комиссией"}",
-                    Modifier.clickable(enabled = shift != null) { dlg = Dlg.EditStart })
-            }
+            DashboardBrand(if(shift==null) date(t) else "Личная аналитика водителя",Modifier.weight(1f))
             if (shift == null) Note("Смена не открыта")
+            TextButton({tab=6}) { Text("⚙",fontSize=24.sp,color=DIM) }
             val preview by AutoService.preview.collectAsState()
             preview?.review?.let { review ->
                 Secondary("Предпросмотр сбора") { dlg = Dlg.Report(review.display()) }
             }
         }
         DashboardTabs(TABS,if(tab in 3..4) 5 else tab) { tab=it }
-        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp)) {
+        if(tab==0 && shift!=null) ShiftStatus(shift,t) { dlg=Dlg.EditStart }
+        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
             when (tab) {
                 0 -> if (shift == null) StartPane(s, t) { dlg = it } else ShiftPane(s, shift, t) { dlg = it }
                 1 -> HistoryTab(s) { dlg = it }

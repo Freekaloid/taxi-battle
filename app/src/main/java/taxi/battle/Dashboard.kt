@@ -8,6 +8,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -112,7 +114,7 @@ internal fun ActiveDashboard(s: State, sh: Shift, now: Long, select: (Order) -> 
                     else LineChart(listOf(Triple("Факт · выплаты",GOOD,mine.map { it.first to it.second/100f }))+
                         listOfNotNull(average.takeIf { it.isNotEmpty() }?.let { points ->
                             Triple("История · выплаты",GOLD,points.map{ it.first to it.second/100f })
-                        }),height=100.dp)
+                        }),height=100.dp,startTime=sh.start)
                     Note(sh.historicalBaseline?.let { "Историческая норма ${rub(it)} · ${sh.histNormN} смен" } ?: "Для исторической нормы недостаточно данных")
                 }
                 DashboardCard(Modifier.fillMaxWidth()) {
@@ -153,12 +155,13 @@ internal fun DashboardPreview() {
     val historicalOrders=history.flatMap { old -> (1..5).map { hour ->
         Order(old.id*10+hour,old.id,88000,0,0,0,88000,endAt=old.start+hour*HOUR)
     } }
-    Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            Amount("🚕  Рабство Яндекса",INK,25)
-            Note("Предпросмотр · 14:00 — 19:32 · 5 ч 32 мин")
+            DashboardBrand("Личная аналитика водителя")
+            Note("Предпросмотр")
         }
         DashboardTabs(listOf(0 to "Смена",2 to "Заказы",5 to "Аналитика",1 to "История",6 to "Настройки"),0) {}
+        ShiftStatus(shift,now) {}
         ActiveDashboard(State(shifts=history+shift,orders=historicalOrders+orders),shift,now,{}) {}
     }
 }
@@ -177,4 +180,39 @@ internal fun DashboardTabs(tabs: List<Pair<Int,String>>, selected: Int, select: 
             }
         }
     }
+}
+
+@Composable
+internal fun DashboardBrand(subtitle:String, modifier:Modifier=Modifier) {
+    Row(modifier,verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
+        Canvas(Modifier.size(46.dp,38.dp)) {
+            val w=size.width
+            val h=size.height
+            val roof=androidx.compose.ui.graphics.Path().apply {
+                moveTo(w*.16f,h*.52f); lineTo(w*.28f,h*.18f); lineTo(w*.72f,h*.18f)
+                lineTo(w*.84f,h*.52f)
+            }
+            drawPath(roof,GOLD,style=androidx.compose.ui.graphics.drawscope.Stroke(3.dp.toPx()))
+            drawRoundRect(GOLD,Offset(w*.06f,h*.45f),Size(w*.88f,h*.36f),androidx.compose.ui.geometry.CornerRadius(5.dp.toPx()))
+            for (x in listOf(.24f,.76f)) {
+                drawCircle(BG,h*.065f,Offset(w*x,h*.59f))
+                drawCircle(GOLD,h*.09f,Offset(w*x,h*.82f))
+            }
+        }
+        VerticalDivider(Modifier.height(34.dp),color=LINE)
+        Column {
+            Amount("Рабство Яндекса",INK,24)
+            Note(subtitle)
+        }
+    }
+}
+
+@Composable
+internal fun ShiftStatus(shift:Shift,now:Long,edit:()->Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min=34.dp).clickable(onClick=edit),
+        verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.SpaceBetween) {
+        Text(if(shift.onBreak) "●  Перерыв" else "●  Смена активна",color=if(shift.onBreak) GOLD else GOOD)
+        Note("${clock(shift.start)} — ${clock(now)}  ·  ${hm((now-shift.start)/1000)}")
+    }
+    Rule()
 }
