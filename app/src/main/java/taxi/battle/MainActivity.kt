@@ -45,19 +45,14 @@ private sealed interface Dlg {
     data class Report(val text: String) : Dlg
 }
 
-private val TABS = listOf(0 to "Смена", 2 to "Заказы", 1 to "История", 5 to "Аналитика", 6 to "Настройки")
-
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val demo = BuildConfig.DEBUG && intent.getBooleanExtra("dashboard_preview", false)
-        if (!demo) {
-            Store.init(this)
-            Telegram.start(this)
-        }
+        Store.init(this)
+        Telegram.start(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = GOLD, onPrimary = Color(0xFF1B1407), background = BG, surface = PANEL, onBackground = INK, onSurface = INK, onSurfaceVariant = DIM, outline = LINE)) {
-                Surface(Modifier.fillMaxSize(), color = BG) { if(demo) DashboardPreview() else App() }
+                Surface(Modifier.fillMaxSize(), color = BG) { App() }
             }
         }
     }
@@ -83,20 +78,12 @@ private fun App() {
     LaunchedEffect(shift?.id) { if (shift != null) ctx.startForegroundService(Intent(ctx, WatchService::class.java)) }
     val t = maxOf(now, shift?.start ?: 0)
 
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            DashboardBrand(if(shift==null) date(t) else "Личная аналитика водителя",Modifier.weight(1f))
-            if (shift == null) Note("Смена не открыта")
-            TextButton({tab=6}) { Text("⚙",fontSize=24.sp,color=DIM) }
-            val preview by AutoService.preview.collectAsState()
-            preview?.review?.let { review ->
-                Secondary("Предпросмотр сбора") { dlg = Dlg.Report(review.display()) }
-            }
+    val preview by AutoService.preview.collectAsState()
+    DashboardShell(shift,t,tab,{tab=it},{dlg=Dlg.EditStart},headerActions={
+        preview?.review?.let { review ->
+            Secondary("Предпросмотр сбора") { dlg=Dlg.Report(review.display()) }
         }
-        DashboardTabs(TABS,if(tab in 3..4) 5 else tab) { tab=it }
-        if(tab==0 && shift!=null) ShiftStatus(shift,t) { dlg=Dlg.EditStart }
-        Box(Modifier.weight(1f).fillMaxWidth().padding(top = 8.dp)) {
+    }) {
             when (tab) {
                 0 -> if (shift == null) StartPane(s, t) { dlg = it } else ShiftPane(s, shift, t) { dlg = it }
                 1 -> HistoryTab(s) { dlg = it }
@@ -117,7 +104,6 @@ private fun App() {
                 }
                 else -> SettingsTab(s)
             }
-        }
     }
 
     when (val d = dlg) {

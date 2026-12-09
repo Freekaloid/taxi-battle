@@ -138,36 +138,6 @@ internal fun ActiveDashboard(s: State, sh: Shift, now: Long, select: (Order) -> 
 }
 
 @Composable
-internal fun DashboardPreview() {
-    val start=14*HOUR-3*HOUR
-    val now=start+332*60_000
-    val shift=Shift(1,1,"",start,null,start+12*HOUR,false,0,103000,1100000,histNorm=440000,histNormN=4)
-    val orders=(0..13).map { i ->
-        val fare=if(i==13) 66000L else if(i==12) 105000L else if(i==0) 94000L else 60000L
-        val pay=when(i){13->46455L;12->73087L;11->38240L;10->48818L;else->48040L}
-        val meters=when(i){13->5000;12->24000;11->8000;else->8182}
-        Order(i+1L,1,fare,fare-pay,0,0,pay,tariff="Комфорт+",meters=meters,
-            endAt=start+(if(i>=11) listOf(254,297,324)[i-11] else 22*(i+1))*60_000L)
-    }
-    val history=(1..4).map { day ->
-        val oldStart=start-day*DAY
-        Shift(100L+day,null,"",oldStart,oldStart+8*HOUR,oldStart+8*HOUR,false,0,0,shift.goal)
-    }
-    val historicalOrders=history.flatMap { old -> (1..5).map { hour ->
-        Order(old.id*10+hour,old.id,88000,0,0,0,88000,endAt=old.start+hour*HOUR)
-    } }
-    Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(4.dp)) {
-        Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
-            DashboardBrand("Личная аналитика водителя")
-            Note("Предпросмотр")
-        }
-        DashboardTabs(listOf(0 to "Смена",2 to "Заказы",1 to "История",5 to "Аналитика",6 to "Настройки"),0) {}
-        ShiftStatus(shift,now) {}
-        ActiveDashboard(State(shifts=history+shift,orders=historicalOrders+orders),shift,now,{}) {}
-    }
-}
-
-@Composable
 internal fun DashboardTabs(tabs: List<Pair<Int,String>>, selected: Int, select: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
         tabs.forEach { (id,label) ->
@@ -216,4 +186,23 @@ internal fun ShiftStatus(shift:Shift,now:Long,edit:()->Unit) {
         Note("${clock(shift.start)} — ${clock(now)}  ·  ${hm((now-shift.start)/1000)}")
     }
     Rule()
+}
+
+private val dashboardTabs = listOf(0 to "Смена",2 to "Заказы",1 to "История",5 to "Аналитика",6 to "Настройки")
+
+@Composable
+internal fun DashboardShell(shift:Shift?, now:Long, tab:Int, select:(Int)->Unit, edit:()->Unit,
+    headerActions:@Composable RowScope.()->Unit, content:@Composable ()->Unit) {
+    Column(Modifier.fillMaxSize().padding(horizontal=16.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically,
+            horizontalArrangement=Arrangement.spacedBy(16.dp)) {
+            DashboardBrand(if(shift==null) date(now) else "Личная аналитика водителя",Modifier.weight(1f))
+            if(shift==null) Note("Смена не открыта")
+            TextButton({select(6)}) { Text("⚙",fontSize=24.sp,color=DIM) }
+            headerActions()
+        }
+        DashboardTabs(dashboardTabs,if(tab in 3..4) 5 else tab,select)
+        if(tab==0 && shift!=null) ShiftStatus(shift,now,edit)
+        Box(Modifier.weight(1f).fillMaxWidth().padding(top=8.dp)) { content() }
+    }
 }
