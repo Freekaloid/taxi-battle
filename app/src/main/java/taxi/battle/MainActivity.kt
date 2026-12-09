@@ -78,6 +78,21 @@ private fun App() {
 
     val preview by AutoService.preview.collectAsState()
     DashboardShell(shift,t,tab,{tab=it},{if(shift==null) dlg=Dlg.ChooseStart else dlg=Dlg.EditStart},headerActions={
+        if(tab==0 && shift!=null) {
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                Secondary("Действия") { menu=true }
+                DropdownMenu(menu,{menu=false}) {
+                    DropdownMenuItem({Text("+ Заказ")},{menu=false;dlg=Dlg.OrderForm(null,shift.id)})
+                    DropdownMenuItem({Text("Расход / доход")},{menu=false;dlg=Dlg.EntryForm})
+                    DropdownMenuItem({Text(if(shift.onBreak) "Продолжить" else "Перерыв")},{menu=false;Store.toggleBreak(System.currentTimeMillis())})
+                    s.loose.lastOrNull { it.shiftId==shift.id }?.let { pending ->
+                        DropdownMenuItem({Text("Детали без суммы")},{menu=false;dlg=Dlg.OrderForm(null,shift.id,pending)})
+                    }
+                }
+            }
+            Secondary("Завершить") { dlg=Dlg.End }
+        }
         preview?.review?.let { review ->
             Secondary("Предпросмотр сбора") { dlg=Dlg.Report(review.display()) }
         }
@@ -172,17 +187,7 @@ private fun ShiftSummary(s: State, sh: Shift, open: (Dlg) -> Unit) {
 @Composable
 private fun ShiftPane(s: State, shift: Shift?, now: Long, open: (Dlg) -> Unit) {
     var selected by remember { mutableStateOf<Order?>(null) }
-    ShiftDashboard(s,shift,now,{ selected=it }) {
-        if (shift != null) {
-        Primary("+ Заказ") { open(Dlg.OrderForm(null,shift.id)) }
-        Secondary("Расход / доход") { open(Dlg.EntryForm) }
-        Secondary(if(shift.onBreak) "Продолжить" else "Перерыв") { Store.toggleBreak(System.currentTimeMillis()) }
-        Secondary("Завершить") { open(Dlg.End) }
-        s.loose.lastOrNull { it.shiftId==shift.id }?.let { pending ->
-            Secondary("Детали без суммы") { open(Dlg.OrderForm(null,shift.id,pending)) }
-        }
-        }
-    }
+    ShiftDashboard(s,shift,now,{ selected=it })
     if (shift != null) selected?.let { order ->
         AlertDialog(onDismissRequest={selected=null},containerColor=PANEL,
             confirmButton={TextButton({selected=null}){Text("Закрыть")}},

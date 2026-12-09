@@ -18,17 +18,17 @@ import androidx.compose.ui.unit.sp
 @Composable
 private fun DashboardCard(modifier: Modifier = Modifier, compact:Boolean=false, content: @Composable ColumnScope.() -> Unit) {
     val shape=RoundedCornerShape(14.dp)
-    Column(modifier.background(PANEL,shape).border(1.dp,LINE,shape).padding(horizontal=14.dp,vertical=if(compact) 4.dp else 9.dp),
-        verticalArrangement=Arrangement.spacedBy(if(compact) 1.dp else 3.dp),content=content)
+    Column(modifier.background(PANEL,shape).border(1.dp,LINE,shape).padding(horizontal=14.dp,vertical=if(compact) 3.dp else 6.dp),
+        verticalArrangement=if(compact) Arrangement.spacedBy(2.dp,Alignment.CenterVertically) else Arrangement.spacedBy(1.dp),content=content)
 }
 
 @Composable
 private fun Amount(value: String, color: Color, size: Int) {
-    Text(value,color=color,fontSize=size.sp,lineHeight=(size+4).sp,fontWeight=FontWeight.Bold,style=androidx.compose.ui.text.TextStyle(lineHeightStyle=LineHeightStyle(LineHeightStyle.Alignment.Center,LineHeightStyle.Trim.Both)))
+    Text(value,color=color,fontSize=size.sp,lineHeight=(size+4).sp,fontWeight=FontWeight.ExtraBold,style=androidx.compose.ui.text.TextStyle(lineHeightStyle=LineHeightStyle(LineHeightStyle.Alignment.Center,LineHeightStyle.Trim.Both)))
 }
 
 @Composable
-internal fun ShiftDashboard(s: State, sh: Shift?, now: Long, select: (Order) -> Unit, actions: @Composable RowScope.() -> Unit) {
+internal fun ShiftDashboard(s: State, sh: Shift?, now: Long, select: (Order) -> Unit) {
     val st=sh?.let { s.stats(it,now) }
     val net=st?.net ?: 0L
     val goal=sh?.goal ?: if(isWeekend(now)) s.settings.goalWeekend else s.settings.goalWeekday
@@ -36,17 +36,19 @@ internal fun ShiftDashboard(s: State, sh: Shift?, now: Long, select: (Order) -> 
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(.9f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                DashboardCard(Modifier.fillMaxWidth().weight(2.6f)) {
+                DashboardCard(Modifier.fillMaxWidth().weight(3.2f)) {
                     Note("Результат после расходов")
-                    Amount(rub(net),if(net>=0) GOOD else BAD,43)
+                    Amount(rub(net),if(net>=0) GOOD else BAD,53)
                     if(goal>0) {
                         Spacer(Modifier.weight(1f))
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
                             Amount("Цель ${rub(goal)}",GOLD,17)
                             Note(pct1(net*100.0/goal))
                         }
-                        LinearProgressIndicator(progress={ (net.toFloat()/goal).coerceIn(0f,1f) },
-                            modifier=Modifier.fillMaxWidth().height(10.dp),color=GOOD,trackColor=LINE)
+                        Box(Modifier.fillMaxWidth().height(10.dp).background(LINE,RoundedCornerShape(50))) {
+                            if(net>0) Box(Modifier.fillMaxHeight().fillMaxWidth((net.toFloat()/goal).coerceAtMost(1f))
+                                .background(GOOD,RoundedCornerShape(50)))
+                        }
                         Note("До цели осталось ${rub(maxOf(0L,goal-net))}")
                     } else Note("Цель не задана")
 
@@ -60,7 +62,7 @@ internal fun ShiftDashboard(s: State, sh: Shift?, now: Long, select: (Order) -> 
                     Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                         pair.forEach { (label,value,color) -> DashboardCard(Modifier.weight(1f).fillMaxHeight(),compact=true){
                             Text(label,color=DIM,fontSize=13.sp,lineHeight=16.sp)
-                            Amount(value,color,20)
+                            Amount(value,color,25)
                         } }
                     }
                 }
@@ -87,31 +89,39 @@ internal fun ShiftDashboard(s: State, sh: Shift?, now: Long, select: (Order) -> 
                     LineChart(listOf(Triple("Факт · выплаты",GOOD,mine.map { it.first to it.second/100f }))+
                         listOfNotNull(average.takeIf { it.isNotEmpty() }?.let { points ->
                             Triple("История · выплаты",GOLD,points.map{ it.first to it.second/100f })
-                        }),height=88.dp,startTime=sh.start)
+                        }),height=100.dp,startTime=sh.start)
                     }
                 }
                 DashboardCard(Modifier.fillMaxWidth().weight(1f)) {
                     Amount("Последние заказы",INK,20)
-                    if(orders.isEmpty()) Note("Пока нет заказов текущей смены")
+                    if(orders.isEmpty()) Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.Center,
+                        horizontalAlignment=Alignment.CenterHorizontally) {
+                        Text("☷",color=DIM,fontSize=20.sp)
+                        Text("Пока нет заказов текущей смены",color=INK,fontWeight=FontWeight.Medium)
+                        Text("Здесь появятся ваши завершённые поездки",color=DIM,fontSize=13.sp)
+                    } else Row(Modifier.fillMaxWidth()) {
+                        listOf("Время" to .65f,"Тариф" to 1.4f,"Пробег" to .65f,"Выплата" to .8f).forEach { (label,width) ->
+                            Text(label,Modifier.weight(width),fontSize=12.sp,color=DIM)
+                        }
+                    }
                     orders.takeLast(3).asReversed().forEach { o ->
                         Row(Modifier.fillMaxWidth().clickable { select(o) }.heightIn(min=27.dp),verticalAlignment=Alignment.CenterVertically) {
                             Note(o.endAt?.let(::clock) ?: "—",Modifier.weight(.65f))
                             Text(o.tariff ?: "—",Modifier.weight(1.4f),fontWeight=FontWeight.Bold)
                             Note(o.meters?.toLong()?.let(::km) ?: "—",Modifier.weight(.65f))
-                            Amount(rubK(o.income),GOOD,17)
+                            Box(Modifier.weight(.8f),contentAlignment=Alignment.CenterEnd) { Amount(rubK(o.income),GOOD,17) }
                         }
                         Rule()
                     }
                 }
             }
         }
-        if(sh!=null) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp),content=actions)
     }
 }
 
 @Composable
 internal fun DashboardTabs(tabs: List<Pair<Int,String>>, selected: Int, select: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth().background(PANEL,RoundedCornerShape(12.dp)).border(1.dp,LINE,RoundedCornerShape(12.dp))) {
+    Row(Modifier.fillMaxWidth().background(PANEL,RoundedCornerShape(12.dp)).border(1.dp,LINE,RoundedCornerShape(12.dp)).padding(2.dp)) {
         tabs.forEach { (id,label) ->
             val active=id==selected
             val shape=RoundedCornerShape(12.dp)
@@ -177,7 +187,7 @@ internal fun DashboardShell(shift:Shift?, now:Long, tab:Int, select:(Int)->Unit,
             if(shift!=null) ShiftStatus(shift,now,edit) else {
                 Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
                     Note("●  Смена не открыта")
-                    Button(onClick=edit, colors=ButtonDefaults.buttonColors(containerColor=GOLD,contentColor=BG)) { Text("Начать смену") }
+                    Button(onClick=edit, shape=RoundedCornerShape(14.dp), colors=ButtonDefaults.buttonColors(containerColor=GOLD,contentColor=BG)) { Text("▶   Начать смену",fontWeight=FontWeight.SemiBold) }
                 }
                 Rule()
             }
