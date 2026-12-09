@@ -405,7 +405,7 @@ class CoreTest {
         assertEquals(21.42, x.commissionPct!!, 0.001)
         assertEquals(25.42, x.commissionBasePct!!, 0.001)
         assertEquals(348_98L, x.commission)
-        assertEquals(64_67L, x.modeFee)
+        assertNull(x.modeFee)
         assertEquals(62_93L, x.vat)
         val o = Order(1, 1, 1629_00, 413_65, 16_29, 65_16, 1133_90, commissionPct = x.commissionPct, commissionBasePct = x.commissionBasePct)
         assertEquals(65_16L, o.loyaltySaving)                                // 4% от 1 629 ₽ — столько сэкономил уровень
@@ -427,7 +427,7 @@ class CoreTest {
         assertEquals(340_00L, x.surge)
         assertEquals(348_98L, x.commission)
         assertEquals(21.42, x.commissionPct!!, 0.001)
-        assertEquals(64_67L, x.modeFee)
+        assertNull(x.modeFee)
         assertEquals(62_93L, x.vat)
         // Блок оплаты без строк «Цена» и «Спрос» (не попали на снимок) — спрос неизвестен, а не ноль.
         assertNull(cardBreakdown(listOf(1629_00L, 413_65, 348_98, 64_67, 16_29, 65_16, 1133_90, 286_05, 62_93), Cost(1629_00, 413_65, 16_29, 65_16, 1133_90, true))?.surge)

@@ -20,9 +20,11 @@ internal fun orderPage(o: Order, details: Boolean=false): BotPage {
         appendLine("<b>${safeTariff(o.tariff)} · ${cash(o.pay())}</b> водителю")
         appendLine("Пассажир ${cash(o.fare)} · удержано ${cash(held)} (${pctOf(held,o.fare)?.let(::pct1) ?: "—"})")
         if(details) {
+            appendLine("Цена ${cash(o.cardPrice)}")
             appendLine("Сервис всего ${cash(o.service)}")
             appendLine("  Комиссия Яндекса ${cash(o.serviceCommission)}, в ней НДС ${cash(o.vat)}")
-            appendLine("  Доп. услуги ${cash(o.recognized["Дополнительные услуги"]?.let(::signedKopecks)?.let { kotlin.math.abs(it) })}")
+            appendLine("  Доп. услуги ${cash(o.additionalServices)}")
+            appendLine("  Режим дохода ${cash(o.confirmedModeFee)}")
             appendLine("Парк ${cash(o.park)} · прочие удержания ${cash(o.other)}, в них налог ${cash(o.tax)}")
             appendLine("Чаевые ${cash(o.tips)} · спрос ${cash(o.surge)}")
             appendLine("Экономия от лояльности ${cash(o.statedLoyaltySaving)}")

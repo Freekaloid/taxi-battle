@@ -45,4 +45,60 @@ class RouteTest {
         assertNull(a.shift)
         assertTrue(a.issues.isNotEmpty())
     }
+
+    @Test fun profileStopsAtTargetEndOrSixthScroll() {
+        val history = row(1,"История заказов")
+        val tabs = listOf(row(4,"Профиль").copy(box=Bounds(1600,1000,1900,1100)),
+            row(5,"Заказы").copy(box=Bounds(10,1000,300,1100)))
+        fun profile(vararg nodes: RouteItem) = RouteView(listOf(page)+tabs+nodes,2000,1200)
+        val v=profile()
+        assertNull(v.historyTarget())
+        for (n in 0..5) assertNull(v.profileScrollStop(page,n,false))
+        assertEquals(PilotStop.HISTORY_MISSING,v.profileScrollStop(page,6,false))
+        assertEquals(PilotStop.PROFILE_STALLED,v.profileScrollStop(page,1,true))
+        assertEquals(PilotStop.HISTORY_MISSING,v.profileScrollStop(page.copy(forward=false,backward=true),1,false))
+        assertEquals(history,profile(history).historyTarget())
+        fun failure(view:RouteView) = (runCatching { view.historyTarget() }.exceptionOrNull() as Halt).causeCode
+        assertEquals(PilotStop.HISTORY_AMBIGUOUS,failure(profile(history,row(2,"История заказов"))))
+        assertEquals(PilotStop.PROFILE_CHANGED,failure(RouteView(emptyList(),2000,1200)))
+    }
+
+    @Test fun decemberReceiptKeepsPriceAndNestedFeesSeparate() {
+        val panel=page.copy(box=Bounds(0,0,1000,1104))
+        val card=RouteCard()
+        val fields=mapOf("Оплата от пассажира" to "562 ₽","Цена" to "559 ₽",
+            "Комиссия и услуги сервиса" to "−49,68 ₽","Комиссии сервиса" to "0,00 ₽",
+            "Дополнительные услуги" to "−49,68 ₽","Комиссия парка" to "−25,29 ₽",
+            "Другие удержания" to "−22,48 ₽","Удержание налогов" to "−22,48 ₽","Итого" to "464,55 ₽",
+            "Ваш доход" to "464,55 ₽","Тариф" to "Комфорт+","Пробег" to "5 км","Номер заказа" to "123456",
+            "Создан" to "16:23:41","Выехал" to "16:23:49","На месте" to "16:27:05","В пути" to "16:30:51",
+            "Выполнено" to "16:43:53","Длительность поездки" to "13:02")
+        fun ingest(caption:String) = card.ingest(RouteView(listOf(panel,row(1,caption)),2000,1200))
+        ingest("9 декабря 2026 · 16:28")
+        fields.forEach { (k,v) -> ingest(k+"\n"+v) }
+        val start=java.time.Instant.parse("2026-12-09T12:00:00Z").toEpochMilli()
+        val now=start+7200000
+        val state=State(shifts=listOf(Shift(1,1,"",start,now,now,false,0,0,0)))
+        fun order():Order {
+            val decision=card.assess(state,now,RouteView.sections.toSet(),true).resolve(state,now)
+            assertEquals(PilotStop.SAVED,decision.code)
+            return requireNotNull(decision.order)
+        }
+        val o=order()
+        assertEquals(55900L,o.cardPrice); assertEquals(56200L,o.fare)
+        assertEquals(4968L,o.service); assertEquals(4968L,o.additionalServices)
+        assertEquals(0L,o.serviceCommission); assertNull(o.modeFee); assertNull(o.confirmedModeFee)
+        assertEquals(2529L,o.park); assertEquals(2248L,o.tax); assertNull(o.tips)
+        assertEquals(9745L,o.service+o.park+o.other); assertEquals(46455L,o.finalPayout)
+        assertEquals(5000,o.meters); assertEquals(782,o.durationSec)
+        assertEquals(204L,o.pickupSec); assertEquals(226L,o.waitSec)
+        assertEquals(1212L,(o.endAt!!-o.createdAt!!)/1000)
+        assertEquals("Комфорт+",o.tariff)
+        val receipt=orderPage(o.copy(modeFee=4968),true).text
+        for (token in listOf("Цена 559 ₽","Пассажир 562 ₽","Режим дохода —","1 379,85 ₽/ч","92,91 ₽/км"))
+            assertTrue(token,receipt.contains(token))
+        ingest("Режим дохода\n−12,34 ₽")
+        assertEquals(1234L,order().modeFee)
+        assertEquals(46455L,order().finalPayout)
+    }
 }

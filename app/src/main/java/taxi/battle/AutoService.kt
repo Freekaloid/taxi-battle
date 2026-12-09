@@ -383,23 +383,39 @@ class AutoService : AccessibilityService() {
         }
         var view = arrived(PilotScreen.PROFILE)
         var scrolls = 0
-        while (view.unique("История заказов")==null) {
-            if (scrolls++ >= 3) {
-                val fallback = ocrTarget("История заказов", view) ?: halt(PilotStop.SCREEN)
-                route(PilotScreen.PROFILE)
-                targetType=Target.HISTORY
+        var previousContent: List<Pair<String, Bounds>>? = null
+        while (true) {
+            val history = view.historyTarget()
+            targetType = Target.HISTORY
+            if (history != null) {
+                clickRoute(history)
+                break
+            }
+            val panel = requireNotNull(view.profilePanel)
+            val content = view.profileContent(panel)
+            val stop = view.profileScrollStop(panel, scrolls, content == previousContent)
+            val fallback = ocrTarget("История заказов", view)
+            val fresh = route()
+            val native = fresh.historyTarget()
+            if (native != null) {
+                clickRoute(native)
+                break
+            }
+            if (fresh.profilePanel != panel || fresh.profileContent(panel) != content) halt(PilotStop.PROFILE_CHANGED)
+            if (fallback != null) {
                 tapRow(fallback)
                 break
             }
-            val current = route(PilotScreen.PROFILE)
-            scrollPanel(current.profilePanel ?: halt(PilotStop.SCREEN),current)
+            if (stop != null) halt(stop)
+            previousContent = content
+            scrollPanel(panel, fresh)
+            scrolls++
             delay(350)
-            view = route(PilotScreen.PROFILE)
-        }
-        if(view.unique("История заказов")!=null) {
-            val history = route(PilotScreen.PROFILE).unique("История заказов") ?: halt(PilotStop.SCREEN)
-            targetType=Target.HISTORY
-            clickRoute(history)
+            view = route()
+            if (view.historyTarget() == null && view.profilePanel?.let { view.profileContent(it) } == content) {
+                delay(250)
+                view = route()
+            }
         }
         arrived(PilotScreen.HISTORY)
         targetType=Target.COMPLETED
@@ -511,7 +527,10 @@ class AutoService : AccessibilityService() {
             val area=view.profilePanel?.box ?: return null
             val result=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 candidates.filter { area.contains(it.bounds()) && (sameCaption(it.text,label) ||
-                    sameCaption(russian.read(bitmap,it.bounds()),label)) }.singleOrNull()
+                    sameCaption(russian.read(bitmap,it.bounds()),label)) }.let { matches ->
+                        if (matches.size > 1) halt(PilotStop.HISTORY_AMBIGUOUS)
+                        matches.singleOrNull()
+                    }
             }
             checkContext()
             if(result!=null && now()-started>2000) halt(PilotStop.MOVED)

@@ -79,6 +79,9 @@ data class Order(
     val statedLoyaltySaving: Long? = null,
     val calendarConfirmedAt: Long? = null,
 ) {
+    val cardPrice get() = recognized["Цена"]?.let(::signedKopecks)
+    val additionalServices get() = recognized["Дополнительные услуги"]?.let(::signedKopecks)?.let { kotlin.math.abs(it) }
+    val confirmedModeFee get() = recognized["Режим дохода"]?.let(::signedKopecks)?.let { kotlin.math.abs(it) }
     /** Подача: от назначения до «На месте» — время без пассажира на каждый заказ. */
     val pickupSec get() = if (createdAt != null && arrivedAt != null) (arrivedAt - createdAt) / 1000 else null
     /** Ожидание пассажира на месте. */

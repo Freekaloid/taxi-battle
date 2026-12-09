@@ -173,7 +173,7 @@ data class CardExtra(
 
 /**
  * Проценты из карточки сверяются с суммами: «21,42% от 1 629 ₽» должно дать сумму, которая есть на экране (±0,10 ₽).
- * Самая крупная такая сумма в пределах комиссии сервиса — комиссия Яндекса; остаток комиссии сервиса — режим дохода.
+ * Самая крупная такая сумма в пределах комиссии сервиса — комиссия Яндекса. Назначение остатка без подписи неизвестно.
  * Процент выше комиссионного, которому сумма не соответствует, — ставка без скидки за уровень («снижена с 25,42%»).
  * НДС — пара сумм, дающая в сумме комиссию (286,05 + 62,93 = 348,98).
  */
@@ -181,13 +181,12 @@ fun cardExtra(fare: Long, service: Long, park: Long, scan: CardScan): CardExtra 
     fun match(p: Double) = scan.amounts.filter { abs(it - fare * p / 100) <= 10 }.minByOrNull { abs(it - fare * p / 100) }
     val byPct = scan.percents.mapNotNull { p -> match(p)?.let { p to it } }.filter { it.second != park && it.second in 1..service }
     val (cPct, c) = byPct.maxByOrNull { it.second } ?: (null to null)
-    val mode = if (c != null && service - c in 1 until service && (service - c) in scan.amounts) service - c else null
     val base = cPct?.let { cp -> scan.percents.filter { it > cp + 0.3 && it <= 45 && match(it) == null }.minOrNull() }
     // НДС 20–22% «сверху» — это 16–18% от суммы с НДС; из подходящих пар берём ближайшую к этой доле.
     val vat = c?.let { total -> scan.amounts.filter { it in 1 until total / 2 && (total - it) in scan.amounts }.minByOrNull { abs(it - total * 0.175) } }
     return CardExtra(
         surge = scan.surge?.takeIf { it in 1 until fare }, commissionPct = cPct, commissionBasePct = base, commission = c,
-        modeFee = mode, vat = vat, priorityPts = scan.priority, loyaltyPts = scan.loyalty,
+        vat = vat, priorityPts = scan.priority, loyaltyPts = scan.loyalty,
     )
 }
 
@@ -268,12 +267,11 @@ fun cardBreakdown(seq: List<Long>, c: Cost): CardExtra? {
     // Комиссия и услуги: [C, C, M, M] — C первая, M добирает до S.
     val serv = seq.subList(iS + 1, iP).dropWhile { it == c.service }
     val comm = serv.firstOrNull() ?: return null
-    val mode = serv.firstOrNull { it != comm && comm + it == c.service } ?: if (comm == c.service) 0L else null
     // Итого: [F, P, M, C без НДС, НДС, O] — НДС идёт сразу за комиссией без НДС, вместе они дают C.
     val tot = seq.drop(iT + 1)
     val vat = tot.zipWithNext().firstOrNull { (a, b) -> a + b == comm && b < a }?.second
     return CardExtra(
-        surge = surge, commissionPct = Math.round(comm * 10000.0 / c.fare) / 100.0, commission = comm, modeFee = mode, vat = vat,
+        surge = surge, commissionPct = Math.round(comm * 10000.0 / c.fare) / 100.0, commission = comm, vat = vat,
     )
 }
 

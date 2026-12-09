@@ -356,7 +356,7 @@ data class CardStats(
     val surge: Long, val surgeOrders: Int,                 // сумма повышенного спроса и сколько заказов с ним
     val commissionPct: Double?, val basePct: Double?,      // фактическая ставка Яндекса и без скидки за уровень
     val saving: Long,                                      // сэкономлено благодаря уровню лояльности
-    val mode: Long, val vat: Long,
+    val mode: Long?, val vat: Long,
     val loyaltyPts: Int,
     val pickupSec: Long?, val waitSec: Long?, val lateSec: Long?,   // средние: подача, ожидание пассажира, опоздание к подаче
     val idleSec: Long?, val idleN: Int,                             // среднее время без заказа между соседними заказами смены
@@ -380,7 +380,7 @@ fun cardStats(os: List<Order>): CardStats? {
         n = xs.size, fare = xs.sumOf { it.fare },
         surge = xs.sumOf { it.surge ?: 0L }, surgeOrders = xs.count { (it.surge ?: 0L) > 0 },
         commissionPct = wavg(withPct) { it.commissionPct!! }, basePct = wavg(withBase) { it.commissionBasePct!! },
-        saving = xs.sumOf { it.loyaltySaving ?: 0L }, mode = xs.sumOf { it.modeFee ?: 0L }, vat = xs.sumOf { it.vat ?: 0L },
+        saving = xs.sumOf { it.loyaltySaving ?: 0L }, mode = xs.mapNotNull { it.confirmedModeFee }.takeIf { it.isNotEmpty() }?.sum(), vat = xs.sumOf { it.vat ?: 0L },
         loyaltyPts = xs.sumOf { it.loyaltyPts ?: 0 },
         pickupSec = xs.mapNotNull { it.pickupSec }.takeIf { it.isNotEmpty() }?.average()?.toLong(),
         waitSec = xs.mapNotNull { it.waitSec }.takeIf { it.isNotEmpty() }?.average()?.toLong(),

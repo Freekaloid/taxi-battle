@@ -5,7 +5,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 
 // Lives only on the service stack. Never serialize captions or node paths into diagnostics.
 internal data class RouteItem(val path: List<Int>, val box: Bounds, val caption: String,
-    val clickable: Boolean, val scrollable: Boolean, val forward: Boolean) {
+    val clickable: Boolean, val scrollable: Boolean, val forward: Boolean, val backward: Boolean = false) {
     val parts = caption.lines().map(String::trim).filter(String::isNotEmpty)
     val title get() = parts.firstOrNull().orEmpty()
     val cy get() = (box.top+box.bottom)/2
@@ -17,6 +17,20 @@ internal class RouteView(val items: List<RouteItem>, val w: Int, val h: Int) {
     val profile get() = unique("Профиль")?.takeIf { it.box.left >= w*.65 && it.cy > h*.75 }
     val orders get() = unique("Заказы")?.takeIf { it.box.left < w*.25 && it.cy > h*.75 }
     val profilePanel get() = items.filter { it.scrollable && it.box.right-it.box.left > w*.7 && it.box.bottom-it.box.top > h*.4 }.singleOrNull()
+    fun historyTarget(): RouteItem? {
+        if (screen != PilotScreen.PROFILE) halt(PilotStop.PROFILE_CHANGED)
+        val panel = requireNotNull(profilePanel)
+        val matches = items.filter { it.inside(panel) && sameCaption(it.caption,"История заказов") }
+        if (matches.size > 1) halt(PilotStop.HISTORY_AMBIGUOUS)
+        return matches.singleOrNull()
+    }
+    fun profileContent(panel: RouteItem) = items.filter { it.inside(panel) }.map { it.caption to it.box }
+    fun profileScrollStop(panel: RouteItem, scrolls: Int, unchanged: Boolean): PilotStop? = when {
+        panel.backward && !panel.forward -> PilotStop.HISTORY_MISSING
+        unchanged -> PilotStop.PROFILE_STALLED
+        scrolls >= 6 -> PilotStop.HISTORY_MISSING
+        else -> null
+    }
     val cardPanel get() = items.filter { it.scrollable && it.box.left < w*.1 && it.box.right in (w*.35).toInt()..(w*.65).toInt() }.singleOrNull()
     private val timedRows get() = items.filter { it.clickable && it.parts.any { part -> CLOCK.containsMatchIn(part) } }
     val completed get() = timedRows.filter { row ->
@@ -55,7 +69,8 @@ internal fun readRoute(root: AccessibilityNodeInfo?, window: Int): RouteView {
                     val caption=listOf(text,desc).filter(String::isNotBlank).distinct().joinToString("\n").trim()
                     if(caption.isNotEmpty() || n.isScrollable || n.isClickable)
                         rows += RouteItem(path,Bounds(rect.left,rect.top,rect.right,rect.bottom),caption,n.isClickable,n.isScrollable,
-                            n.actionList.any { it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD })
+                            n.actionList.any { it.id==AccessibilityNodeInfo.ACTION_SCROLL_FORWARD },
+                            n.actionList.any { it.id==AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD })
                 }
             }
             for(i in 0 until n.childCount) n.getChild(i)?.let { visit(it,path+i) }

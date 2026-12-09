@@ -101,7 +101,7 @@ internal class RouteCard {
         val number=values["Номер заказа"]
         val duration=values["Длительность поездки"]?.toIntOrNull()
         val details=number?.let { Details(it,values["Тариф"],values["Пробег"]?.toIntOrNull(),duration,values["Оплата"]) }
-        val extra=CardExtra(surge=amount("Повышенный спрос"),vat=vat,commission=commission,modeFee=extraFee,
+        val extra=CardExtra(surge=amount("Повышенный спрос"),vat=vat,commission=commission,modeFee=deduction("Режим дохода"),
             commissionPct=values["Ставка"]?.toDoubleOrNull(),commissionBasePct=values["Базовая ставка"]?.toDoubleOrNull())
         val assessment=PilotCard(header,timeline,number,details,cost,tips,extra,tax=deduction("Удержание налогов")).assess(state,now)
         val report=linkedMapOf<String,String?>()

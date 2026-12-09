@@ -352,11 +352,12 @@ private fun OrderCard(s: State, o: Order, g: Gaps, shift: Shift, open: (Dlg) -> 
             when (o.timeSource) { TimeSource.REPORT -> "время из отчёта парка"; TimeSource.SCREENSHOT -> "время по скриншоту"; TimeSource.MANUAL -> "время введено вручную"; TimeSource.UNKNOWN -> "время неизвестно"; TimeSource.CARD -> "время из карточки Яндекс Про" },
             if (o.edited) "исправлен вручную" else null,
         ).joinToString(" · "))
+        if (o.hasCard) Note("Цена ${o.cardPrice?.let { rub(it) } ?: "—"} · оплата пассажира ${rub(o.fare)} · дополнительные услуги ${o.additionalServices?.let { rub(it) } ?: "—"}")
         if (o.hasCard) Row(Modifier.fillMaxWidth()) {
             Metric("Повышенный спрос", o.surge?.let { rub(it) + (pctOf(it, o.fare)?.let { p -> " · ${pct1(p)}" } ?: "") } ?: "—", Modifier.weight(1f), size = 19.sp)
             Metric("Комиссия Яндекса", o.commissionPct?.let { pct(it) + (o.commissionBasePct?.let { b -> " вместо ${pct(b)}" } ?: "") } ?: "—", Modifier.weight(1f), size = 19.sp)
             Metric("Уровень сэкономил", o.loyaltySaving?.let { rub(it) } ?: "—", Modifier.weight(1f), GOOD, size = 19.sp)
-            Metric("Режим дохода", o.modeFee?.let { rub(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
+            Metric("Режим дохода", o.confirmedModeFee?.let { rub(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
             Metric("НДС в комиссии", o.vat?.let { rub(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
         }
         if (o.createdAt != null) Note(listOfNotNull(
@@ -608,7 +609,7 @@ private fun CardStatsPanel(s: State) {
     TableRow(listOf("", "Заказов", "Спрос", "Доля спроса", "Ставка Яндекса", "Без уровня", "Уровень сэкономил", "Режим дохода", "НДС"), header = true)
     for ((name, c) in rows) {
         TableRow(listOf(name, "${c.n}", rub(c.surge), (c.surgeShare?.let { pct1(it) } ?: "—") + " · ${c.surgeOrders} зак.", c.commissionPct?.let { pct(it) } ?: "—",
-            c.basePct?.let { pct(it) } ?: "—", rub(c.saving), rub(c.mode), rub(c.vat)))
+            c.basePct?.let { pct(it) } ?: "—", rub(c.saving), c.mode?.let { rub(it) } ?: "—", rub(c.vat)))
         Rule()
     }
     TableRow(listOf("Время в среднем", "Подача", "Ожидание пассажира", "К подаче", "Без заказа между заказами"), header = true)

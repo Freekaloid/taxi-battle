@@ -13,7 +13,9 @@ private fun pctText(part: Long, whole: Long) = pctOf(part, whole)?.let { " (${pc
 fun orderExtra(o: Order): String? = listOfNotNull(
     o.surge?.takeIf { it > 0 }?.let { "📈 Повышенный спрос: ${rubK(it)}${pctText(it, o.fare)}" },
     o.commissionPct?.let { p -> "🎖 Комиссия Яндекса ${pct(p)}" + (o.commissionBasePct?.let { b -> " вместо ${pct(b)}" + (o.loyaltySaving?.let { " — уровень сэкономил ${rubK(it)}" } ?: "") } ?: "") },
-    o.modeFee?.let { "Режим «Гибкий» / «Точка Б»: ${rubK(it)}${pctText(it, o.fare)}" },
+    o.cardPrice?.let { "Цена: ${rubK(it)}" },
+    o.additionalServices?.let { "Дополнительные услуги: ${rubK(it)}" },
+    o.confirmedModeFee?.let { "Режим дохода: ${rubK(it)}${pctText(it, o.fare)}" },
     o.vat?.let { "НДС внутри комиссии: ${rubK(it)}" },
     o.loyaltyPts?.let { "Баллы лояльности: +$it" },
     listOfNotNull(o.pickupSec?.let { "подача ${minSec(it)}" }, o.waitSec?.let { "ожидание пассажира ${minSec(it)}" }, o.lateSec?.let { late(it) })
@@ -288,7 +290,7 @@ fun State.ordersCsv() = (listOf("id;shift_id;shift_number;car;number;end_at_msk;
         val s = shifts.firstOrNull { it.id == o.shiftId }
         csv(o.id, o.shiftId, s?.number, s?.car, o.number, o.endAt?.let { dateIso(it) }, o.timeSource, o.tariff, o.payment, money(o.fare), money(o.service), money(o.park), money(o.other),
             money(o.payout), o.tips?.let(::money), o.durationSec, o.meters, o.checked, o.repaired, o.edited, o.source,
-            o.surge?.let { money(it) }, o.commissionPct, o.commissionBasePct, o.modeFee?.let { money(it) }, o.vat?.let { money(it) }, o.loyaltyPts)
+            o.surge?.let { money(it) }, o.commissionPct, o.commissionBasePct, o.confirmedModeFee?.let { money(it) }, o.vat?.let { money(it) }, o.loyaltyPts)
     }).joinToString("\n")
 
 fun State.shiftsCsv() = (listOf("id;number;car;start_msk;end_msk;planned_end_msk;bought;buy_cost;planned_fuel;goal;hist_norm;hist_norm_n;odo_start;odo_end;break_sec;imported;orders;gross;income;costs;net") +
@@ -398,7 +400,7 @@ fun State.aiExport(now: Long): String {
                 when (o.timeSource) { TimeSource.REPORT -> "отчёт парка"; TimeSource.SCREENSHOT -> "скриншот"; TimeSource.MANUAL -> "вручную"; TimeSource.UNKNOWN -> "неизвестно" ; TimeSource.CARD -> "карточка Яндекс Про" },
                 o.tariff, o.payment, money(o.fare), money(o.service), money(o.park), money(o.other), money(o.income), o.tips?.let(::money),
                 o.durationSec?.let { r1(it / 60.0) }, o.meters?.let { r1(it / 1000.0) }, g.before[o.id]?.let { r1(it / 60.0) }, if (o.checked) "да" else "нет",
-                o.surge?.let { money(it) }, o.commissionPct, o.commissionBasePct, o.modeFee?.let { money(it) }, o.vat?.let { money(it) }, o.loyaltyPts,
+                o.surge?.let { money(it) }, o.commissionPct, o.commissionBasePct, o.confirmedModeFee?.let { money(it) }, o.vat?.let { money(it) }, o.loyaltyPts,
                 o.createdAt?.let { dateIso(it) }, o.arrivedAt?.let { dateIso(it) }, o.pickedAt?.let { dateIso(it) },
                 o.pickupSec?.let { r1(it / 60.0) }, o.waitSec?.let { r1(it / 60.0) }, o.lateSec?.let { r1(it / 60.0) }))
         }
