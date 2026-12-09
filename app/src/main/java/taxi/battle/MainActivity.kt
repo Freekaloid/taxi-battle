@@ -77,13 +77,13 @@ private fun App() {
     val t = maxOf(now, shift?.start ?: 0)
 
     val preview by AutoService.preview.collectAsState()
-    DashboardShell(shift,t,tab,{tab=it},{dlg=Dlg.EditStart},headerActions={
+    DashboardShell(shift,t,tab,{tab=it},{if(shift==null) dlg=Dlg.ChooseStart else dlg=Dlg.EditStart},headerActions={
         preview?.review?.let { review ->
             Secondary("Предпросмотр сбора") { dlg=Dlg.Report(review.display()) }
         }
     }) {
             when (tab) {
-                0 -> if (shift == null) StartPane(s, t) { dlg = it } else ShiftPane(s, shift, t) { dlg = it }
+                0 -> ShiftPane(s, shift, t) { dlg = it }
                 1 -> HistoryTab(s) { dlg = it }
                 2 -> OrdersTab(s) { dlg = it }
                 3, 4, 5 -> Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
@@ -139,15 +139,6 @@ private fun App() {
 
 // ---------- Вкладка «Смена» ----------
 
-@Composable
-private fun StartPane(s: State, now: Long, open: (Dlg) -> Unit) {
-    val working by AutoService.working.collectAsState()
-    val copies by Store.backups.collectAsState()
-    val prefs = Telegram.prefs(LocalContext.current)
-    ReadyDashboard(s,now,if(working) "Рабочий режим" else "Тестовый режим",
-        if(prefs.getBoolean("ownerVerified",false)) "Чат привязан" else "Не подключён",
-        copies.size,{open(Dlg.ChooseStart)}) { open(Dlg.Report(s.finalReport(it).replace(Regex("<[^>]+>"), ""))) }
-}
 
 /** Итог завершённой смены: деньги, темп, цель и норма, место среди прошлых смен. */
 @Composable
@@ -179,9 +170,10 @@ private fun ShiftSummary(s: State, sh: Shift, open: (Dlg) -> Unit) {
 }
 
 @Composable
-private fun ShiftPane(s: State, shift: Shift, now: Long, open: (Dlg) -> Unit) {
+private fun ShiftPane(s: State, shift: Shift?, now: Long, open: (Dlg) -> Unit) {
     var selected by remember { mutableStateOf<Order?>(null) }
-    ActiveDashboard(s,shift,now,{ selected=it }) {
+    ShiftDashboard(s,shift,now,{ selected=it }) {
+        if (shift != null) {
         Primary("+ Заказ") { open(Dlg.OrderForm(null,shift.id)) }
         Secondary("Расход / доход") { open(Dlg.EntryForm) }
         Secondary(if(shift.onBreak) "Продолжить" else "Перерыв") { Store.toggleBreak(System.currentTimeMillis()) }
@@ -189,8 +181,9 @@ private fun ShiftPane(s: State, shift: Shift, now: Long, open: (Dlg) -> Unit) {
         s.loose.lastOrNull { it.shiftId==shift.id }?.let { pending ->
             Secondary("Детали без суммы") { open(Dlg.OrderForm(null,shift.id,pending)) }
         }
+        }
     }
-    selected?.let { order ->
+    if (shift != null) selected?.let { order ->
         AlertDialog(onDismissRequest={selected=null},containerColor=PANEL,
             confirmButton={TextButton({selected=null}){Text("Закрыть")}},
             text={Column(Modifier.verticalScroll(rememberScrollState())) {

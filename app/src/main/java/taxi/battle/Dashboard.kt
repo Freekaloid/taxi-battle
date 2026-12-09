@@ -28,106 +28,71 @@ private fun Amount(value: String, color: Color, size: Int) {
 }
 
 @Composable
-internal fun ReadyDashboard(s: State, now: Long, mode: String, telegram: String, copies: Int,
-    start: () -> Unit, details: (Shift) -> Unit) {
-    val settings=s.settings
-    val goal=if(isWeekend(now)) settings.goalWeekend else settings.goalWeekday
-    val draft=Shift(0,null,settings.cars.firstOrNull().orEmpty(),now,null,now+settings.shiftHours*HOUR,false,0,0,goal)
-    val norm=s.copy(shifts=s.shifts.filter { s.ordersOf(it).isNotEmpty() }).histNorm(draft)
-    Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.spacedBy(12.dp)) {
-        Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            DashboardCard(Modifier.weight(1f).fillMaxHeight()) {
-                Note("Личная цель на сегодня")
-                Amount(if(goal>0) rub(goal) else "Цель не задана",GOLD,50)
-                Note("Плановая смена · ${settings.shiftHours} ч")
-                Spacer(Modifier.weight(1f))
-                Rule()
-                Note("Целевой результат за час")
-                Amount(if(goal>0 && settings.shiftHours>0) rub(divR(goal,settings.shiftHours.toLong()))+"/ч" else "—",INK,36)
-                Button(start,Modifier.fillMaxWidth().height(50.dp),shape=RoundedCornerShape(12.dp),
-                    colors=ButtonDefaults.buttonColors(containerColor=GOLD,contentColor=BG)) {
-                    Text("▶  Начать смену",fontWeight=FontWeight.Bold,fontSize=20.sp)
-                }
-            }
-            DashboardCard(Modifier.weight(1f).fillMaxHeight()) {
-                Heading("Историческая норма")
-                Amount(norm?.let { rub(it.first) } ?: "Нет данных",if(norm==null) DIM else INK,36)
-                Note(norm?.let { "По ${it.second} сопоставимым сменам" } ?: "Недостаточно завершённых рабочих смен")
-                Spacer(Modifier.height(8.dp))
-                Rule()
-                Heading("История работы")
-                val recent=s.shifts.filter { it.end!=null && !it.test && s.ordersOf(it).isNotEmpty() }.sortedByDescending { it.start }.take(3)
-                if(recent.isEmpty()) Note("Пока нет сохранённых поездок")
-                recent.forEach { sh -> TextButton({details(sh)}) { Text("${date(sh.start)} · ${rubK(s.stats(sh,now).net)}") } }
-            }
-        }
-        Row(horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            listOf(Triple("Помощник",mode,"◉"),Triple("Telegram",telegram,"➤"),
-                Triple("Резервные копии","Копий · $copies","▤")).forEachIndexed { index,(label,value,icon) ->
-                DashboardCard(Modifier.weight(1f)) {
-                    Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-                        Text(icon,color=if(index==0) GOOD else GOLD,fontSize=24.sp)
-                        VerticalDivider(Modifier.height(32.dp),color=LINE)
-                        Metric(label,value,size=18.sp)
-                    }
-                }
-            }
-        }
-        Spacer(Modifier.height(4.dp))
-    }
-}
-
-@Composable
-internal fun ActiveDashboard(s: State, sh: Shift, now: Long, select: (Order) -> Unit, actions: @Composable RowScope.() -> Unit) {
-    val st=s.stats(sh,now)
-    val orders=s.ordersOf(sh)
+internal fun ShiftDashboard(s: State, sh: Shift?, now: Long, select: (Order) -> Unit, actions: @Composable RowScope.() -> Unit) {
+    val st=sh?.let { s.stats(it,now) }
+    val net=st?.net ?: 0L
+    val goal=sh?.goal ?: if(isWeekend(now)) s.settings.goalWeekend else s.settings.goalWeekday
+    val orders=sh?.let { s.ordersOf(it) }.orEmpty()
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(12.dp)) {
-            Column(Modifier.weight(.9f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                DashboardCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(.9f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                DashboardCard(Modifier.fillMaxWidth().weight(2.6f)) {
                     Note("Результат после расходов")
-                    Amount(rub(st.net),if(st.net>=0) GOOD else BAD,43)
-                    if(sh.goal>0) {
+                    Amount(rub(net),if(net>=0) GOOD else BAD,43)
+                    if(goal>0) {
+                        Spacer(Modifier.weight(1f))
                         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){
-                            Amount("Цель ${rub(sh.goal)}",GOLD,17)
-                            Note(pct1(st.net*100.0/sh.goal))
+                            Amount("Цель ${rub(goal)}",GOLD,17)
+                            Note(pct1(net*100.0/goal))
                         }
-                        LinearProgressIndicator(progress={ (st.net.toFloat()/sh.goal).coerceIn(0f,1f) },
+                        LinearProgressIndicator(progress={ (net.toFloat()/goal).coerceIn(0f,1f) },
                             modifier=Modifier.fillMaxWidth().height(10.dp),color=GOOD,trackColor=LINE)
-                        Note("До цели осталось ${rub(maxOf(0L,sh.goal-st.net))}")
+                        Note("До цели осталось ${rub(maxOf(0L,goal-net))}")
                     } else Note("Цель не задана")
 
                 }
                 val metrics=listOf(
-                    Triple("Выручка",rub(st.gross),INK),Triple("Выплата",rub(st.income-st.extraIncome),INK),
-                    Triple(if(st.fuelActual) "Расходы" else "Расходы · топливо план",rub(st.costs),BAD),Triple("Заказы",st.orders.toString(),INK),
-                    Triple("Результат / час",st.netPerHour?.let(::rub) ?: "—",INK),
+                    Triple("Выручка",rub(st?.gross ?: 0),INK),Triple("Выплата",rub(st?.let { it.income-it.extraIncome } ?: 0),INK),
+                    Triple("Расходы",rub(st?.costs ?: 0),BAD),Triple("Заказы",orders.size.toString(),INK),
+                    Triple("Результат / час",st?.netPerHour?.let(::rub) ?: "—",INK),
                     Triple("Пробег поездок",completeSum(orders.map{it.meters?.toLong()})?.takeIf{orders.isNotEmpty()}?.let(::km) ?: "—",INK))
                 metrics.chunked(2).forEach { pair ->
-                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                        pair.forEach { (label,value,color) -> DashboardCard(Modifier.weight(1f),compact=true){
+                    Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        pair.forEach { (label,value,color) -> DashboardCard(Modifier.weight(1f).fillMaxHeight(),compact=true){
                             Text(label,color=DIM,fontSize=13.sp,lineHeight=16.sp)
                             Amount(value,color,20)
                         } }
                     }
                 }
             }
-            Column(Modifier.weight(1.1f).verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(8.dp)) {
-                DashboardCard(Modifier.fillMaxWidth()) {
+            Column(Modifier.weight(1.1f).fillMaxHeight(),verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                DashboardCard(Modifier.fillMaxWidth().weight(1.3f)) {
                     Amount("Заработок за смену",INK,20)
+                    if(sh==null || orders.none { it.endAt!=null }) {
+                        Box(Modifier.fillMaxWidth().weight(1f),contentAlignment=Alignment.Center) {
+                            Canvas(Modifier.fillMaxSize().padding(12.dp)) {
+                                val dash=androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(8f,8f))
+                                for(i in 0..3) {
+                                    val y=size.height*i/3
+                                    drawLine(LINE,Offset(0f,y),Offset(size.width,y),pathEffect=dash)
+                                }
+                                drawLine(DIM,Offset.Zero,Offset(0f,size.height))
+                            }
+                            Note(if(sh==null) "Начните смену" else "Пока нет данных о заработке")
+                        }
+                    } else {
                     val elapsed=now-sh.start
                     val mine=s.curve(sh,elapsed)+ (elapsed.toFloat()/HOUR to s.incomeAt(sh,elapsed))
                     val average=s.avgCurve(sh,elapsed)
-                    if(orders.none { it.endAt!=null }) Note("График появится после заказа с известным временем")
-                    else LineChart(listOf(Triple("Факт · выплаты",GOOD,mine.map { it.first to it.second/100f }))+
+                    LineChart(listOf(Triple("Факт · выплаты",GOOD,mine.map { it.first to it.second/100f }))+
                         listOfNotNull(average.takeIf { it.isNotEmpty() }?.let { points ->
                             Triple("История · выплаты",GOLD,points.map{ it.first to it.second/100f })
                         }),height=88.dp,startTime=sh.start)
-                    Note(sh.historicalBaseline?.let { "Историческая норма ${rub(it)} · ${sh.histNormN} смен" } ?: "Для исторической нормы недостаточно данных")
+                    }
                 }
-                DashboardCard(Modifier.fillMaxWidth()) {
+                DashboardCard(Modifier.fillMaxWidth().weight(1f)) {
                     Amount("Последние заказы",INK,20)
-                    if(orders.isEmpty()) Note("Сохранённых заказов пока нет")
+                    if(orders.isEmpty()) Note("Пока нет заказов текущей смены")
                     orders.takeLast(3).asReversed().forEach { o ->
                         Row(Modifier.fillMaxWidth().clickable { select(o) }.heightIn(min=27.dp),verticalAlignment=Alignment.CenterVertically) {
                             Note(o.endAt?.let(::clock) ?: "—",Modifier.weight(.65f))
@@ -140,18 +105,18 @@ internal fun ActiveDashboard(s: State, sh: Shift, now: Long, select: (Order) -> 
                 }
             }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp),content=actions)
+        if(sh!=null) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp),content=actions)
     }
 }
 
 @Composable
 internal fun DashboardTabs(tabs: List<Pair<Int,String>>, selected: Int, select: (Int) -> Unit) {
-    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+    Row(Modifier.fillMaxWidth().background(PANEL,RoundedCornerShape(12.dp)).border(1.dp,LINE,RoundedCornerShape(12.dp))) {
         tabs.forEach { (id,label) ->
             val active=id==selected
             val shape=RoundedCornerShape(12.dp)
             Box(Modifier.weight(1f).heightIn(min=44.dp).background(if(active) androidx.compose.ui.graphics.lerp(PANEL,GOLD,.14f) else PANEL,shape)
-                .border(1.dp,if(active) GOLD else LINE,shape)
+                .then(if(active) Modifier.border(1.dp,GOLD,shape) else Modifier)
                 .clickable { select(id) }.padding(horizontal=5.dp,vertical=8.dp),
                 contentAlignment=Alignment.Center) {
                 Text(label,color=if(active) GOLD else DIM,fontSize=16.sp,fontWeight=FontWeight.Bold)
@@ -203,13 +168,20 @@ internal fun DashboardShell(shift:Shift?, now:Long, tab:Int, select:(Int)->Unit,
     Column(Modifier.fillMaxSize().padding(horizontal=16.dp)) {
         Row(Modifier.fillMaxWidth().heightIn(min=52.dp),verticalAlignment=Alignment.CenterVertically,
             horizontalArrangement=Arrangement.spacedBy(16.dp)) {
-            DashboardBrand(if(shift==null) date(now) else "Личная аналитика водителя",Modifier.weight(1f))
-            if(shift==null) Note("Смена не открыта")
+            DashboardBrand("Личная аналитика водителя",Modifier.weight(1f))
             TextButton({select(6)}) { Text("⚙",fontSize=24.sp,color=DIM) }
             headerActions()
         }
         DashboardTabs(dashboardTabs,if(tab in 3..4) 5 else tab,select)
-        if(tab==0 && shift!=null) ShiftStatus(shift,now,edit)
+        if(tab==0) {
+            if(shift!=null) ShiftStatus(shift,now,edit) else {
+                Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically) {
+                    Note("●  Смена не открыта")
+                    Button(onClick=edit, colors=ButtonDefaults.buttonColors(containerColor=GOLD,contentColor=BG)) { Text("Начать смену") }
+                }
+                Rule()
+            }
+        }
         Box(Modifier.weight(1f).fillMaxWidth().padding(top=8.dp)) { content() }
     }
 }

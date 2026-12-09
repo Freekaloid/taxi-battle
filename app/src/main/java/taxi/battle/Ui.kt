@@ -66,9 +66,9 @@ internal fun TaxiTheme(content: @Composable () -> Unit) {
 }
 
 @Composable fun Eyebrow(text: String, modifier: Modifier = Modifier) =
-    Text(text.uppercase(), color = GOLD, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 1.7.sp, modifier = modifier)
+    Text(text, color = GOLD, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, letterSpacing = 0.sp, modifier = modifier)
 
-@Composable fun Heading(text: String, modifier: Modifier = Modifier) = Text(text, fontFamily = SERIF, fontSize = 27.sp, color = INK, modifier = modifier)
+@Composable fun Heading(text: String, modifier: Modifier = Modifier) = Text(text, fontFamily = SERIF, fontSize = 22.sp, fontWeight=FontWeight.Bold, color = INK, modifier = modifier)
 @Composable fun Note(text: String, modifier: Modifier = Modifier, color: Color = DIM) = Text(text, color = color, fontSize = 15.sp, modifier = modifier)
 
 @Composable fun Metric(label: String, value: String, modifier: Modifier = Modifier, color: Color = INK, size: TextUnit = 22.sp) =
@@ -79,25 +79,23 @@ internal fun TaxiTheme(content: @Composable () -> Unit) {
 
 @Composable fun Rule() = HorizontalDivider(color = LINE)
 
-/** Панель с цветной полосой слева — блок плана и выделенные сведения. */
-@Composable fun Panel(accent: Color = GOOD, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) =
-    Row(modifier.fillMaxWidth().height(IntrinsicSize.Min).background(PANEL)) {
-        Box(Modifier.width(3.dp).fillMaxHeight().background(accent))
-        Column(Modifier.padding(horizontal = 18.dp, vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
-    }
+@Composable fun Panel(accent: Color = LINE, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) =
+    Column(modifier.fillMaxWidth().background(PANEL,RoundedCornerShape(14.dp))
+        .border(1.dp, androidx.compose.ui.graphics.lerp(LINE,accent,.15f),RoundedCornerShape(14.dp))
+        .padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(6.dp),content=content)
 
 @Composable fun Primary(text: String, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) =
-    Button(onClick, modifier.heightIn(min = 52.dp), enabled = enabled, shape = RoundedCornerShape(6.dp),
+    Button(onClick, modifier.heightIn(min = 52.dp), enabled = enabled, shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(containerColor = GOLD, contentColor = BG)) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.Bold) }
 
 @Composable fun Secondary(text: String, modifier: Modifier = Modifier, color: Color = INK, onClick: () -> Unit) =
-    OutlinedButton(onClick, modifier.heightIn(min = 52.dp), shape = RoundedCornerShape(6.dp),
+    OutlinedButton(onClick, modifier.heightIn(min = 52.dp), shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.outlinedButtonColors(containerColor = FIELD, contentColor = color)) { Text(text, fontSize = 16.sp) }
 
 @Composable fun Chip(text: String, selected: Boolean, onClick: () -> Unit) =
     Box(
-        Modifier.heightIn(min = 48.dp).border(1.dp, if (selected) GOLD else LINE, RoundedCornerShape(6.dp))
-            .background(if (selected) PANEL else Color.Transparent, RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp),
+        Modifier.heightIn(min = 48.dp).border(1.dp, if (selected) GOLD else LINE, RoundedCornerShape(12.dp))
+            .background(if (selected) PANEL else Color.Transparent, RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 14.dp),
         contentAlignment = Alignment.Center,
     ) { Text(text, color = if (selected) GOLD else INK, fontSize = 15.sp) }
 
