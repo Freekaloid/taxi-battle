@@ -106,7 +106,7 @@ object Charts {
 
         val goalFrac = st.net.toDouble() / sh.goal
         progress(48f, 376f, W - 96f, goalFrac, if (goalFrac >= 1) GOOD else GOLD)
-        drawText("Цель ${rub(sh.goal)}: ${pct1(goalFrac * 100)}" + (sh.histNorm?.let { " · норма ${rub(it)} по ${sh.histNormN} сменам" } ?: ""), 48f, 432f, paint(INK, 26f))
+        drawText("Цель ${rub(sh.goal)}: ${pct1(goalFrac * 100)}" + (sh.historicalBaseline?.let { " · норма ${rub(it)} по ${sh.histNormN} сменам" } ?: ""), 48f, 432f, paint(INK, 26f))
 
         drawText("Доход после удержаний с начала смены", 48f, 500f, paint(GOLD, 26f, bold = true))
         val mine = s.curve(sh, end - sh.start)

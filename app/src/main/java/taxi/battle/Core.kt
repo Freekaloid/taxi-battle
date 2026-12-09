@@ -120,6 +120,7 @@ data class Shift(
     val breaks: List<Break> = emptyList(),
     val imported: Boolean = false,
 ) {
+    val historicalBaseline get() = histNorm?.takeIf { histNormN >= 2 }
     val onBreak get() = breaks.isNotEmpty() && breaks.last().to == null
 }
 

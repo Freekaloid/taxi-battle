@@ -109,7 +109,7 @@ private fun State.goalBlock(shift: Shift, now: Long): String {
         appendLine("<code>Цель    ${bar(st.net.toDouble() / shift.goal)}</code> ${pct1(st.net * 100.0 / shift.goal)}")
         appendLine("Цель ${rub(shift.goal)}: ${rub(st.net)} · осталось ${rub(maxOf(0L, shift.goal - st.net))}" +
             (st.avgPayout?.takeIf { it > 0 && st.net < shift.goal && shift.end == null }?.let { " ≈ ${(shift.goal - st.net + it - 1) / it} заказов" } ?: ""))
-        shift.histNorm?.let { appendLine("Историческая норма ${rub(it)} (${shift.histNormN} смен): ${pct1(st.net * 100.0 / it)}") }
+        shift.historicalBaseline?.let { appendLine("Историческая норма ${rub(it)} (${shift.histNormN} смен): ${pctOf(st.net,it)?.let(::pct1) ?: "—"}") }
         if (fc != null && shift.end == null) {
             appendLine("<code>Прогноз ${bar(fc.goalPct / 100)}</code> ${pct1(fc.goalPct)}")
             append("Прогноз к ${clock(shift.plannedEnd)}: <b>${rub(fc.netAtEnd)}</b> чистыми")
@@ -230,7 +230,7 @@ fun State.finalReport(shift: Shift): String {
         appendLine("После удержаний: <b>${rubK(st.income)}</b>")
         appendLine("Расходы: ${rub(st.costs)} — топливо ${rub(st.fuel)}" + (if (st.fuelActual) "" else " (план)") +
             (if (st.buyCost > 0) ", смена ${rub(st.buyCost)}" else "") + (if (st.otherCosts > 0) ", прочее ${rub(st.otherCosts)}" else ""))
-        appendLine("Чистая прибыль: <b>${rub(st.net)}</b>" + (if (st.preliminary) " (предварительно)" else "") + (st.netPerHour?.let { " · ${rub(it)}/ч" } ?: ""))
+        appendLine("Результат после учтённых расходов: <b>${rub(st.net)}</b>" + (if (st.preliminary) " (предварительно)" else "") + (st.netPerHour?.let { " · ${rub(it)}/ч" } ?: ""))
         appendLine()
         appendLine("⏱ <b>Время и пробег</b>")
         appendLine("С пассажирами: ${hm(st.rideSec)} · вне поездок: ${hm(st.outsideSec)}" + (st.loadPct?.let { " · загрузка ${pct1(it)}" } ?: ""))

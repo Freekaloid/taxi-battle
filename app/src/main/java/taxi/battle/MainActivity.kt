@@ -194,7 +194,7 @@ private fun ShiftSummary(s: State, sh: Shift, open: (Dlg) -> Unit) {
         Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(28.dp)) {
             Column {
                 Text(rub(st.net), fontFamily = SERIF, fontSize = 48.sp, lineHeight = 52.sp)
-                Note("чистыми" + if (st.preliminary) " · топливо плановое" else "")
+                Note("после учтённых расходов" + if (st.preliminary) " · топливо плановое" else "")
             }
             Metric("После удержаний", rub(st.income))
             Metric("В час", st.perHour?.let { rub(it) } ?: "—")
@@ -202,7 +202,7 @@ private fun ShiftSummary(s: State, sh: Shift, open: (Dlg) -> Unit) {
         }
         Text(
             (if (hit) "Цель закрыта: " else "Цель не закрыта: ") + "${pct1(st.net * 100.0 / sh.goal)} от ${rub(sh.goal)}" +
-                (sh.histNorm?.let { " · норма ${rub(it)} — ${if (st.net >= it) "выше" else "ниже"} на ${rub(kotlin.math.abs(st.net - it))}" } ?: ""),
+                (sh.historicalBaseline?.let { " · норма ${rub(it)} по ${sh.histNormN} сменам — ${if (st.net >= it) "выше" else "ниже"} на ${rub(kotlin.math.abs(st.net - it))}" } ?: ""),
             fontWeight = FontWeight.Bold, color = if (hit) GOOD else WARN,
         )
         Note("${hm(st.elapsedSec)} на линии · ${km(st.meters)} с пассажирами" + (st.odoKm?.let { " · $it км по одометру" } ?: "") +
@@ -221,7 +221,7 @@ private fun ShiftPane(s: State, shift: Shift, now: Long, open: (Dlg) -> Unit) {
         Column(Modifier.weight(1.04f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(36.dp)) {
                 Column {
-                    Eyebrow("Чистыми за смену" + if (st.preliminary) " · предварительно" else "")
+                    Eyebrow("После учтённых расходов" + if (st.preliminary) " · предварительно" else "")
                     Text(rub(st.net), fontFamily = SERIF, fontSize = 76.sp, lineHeight = 80.sp, color = if (st.net < 0) DIM else INK)
                 }
                 Column(Modifier.padding(bottom = 12.dp)) {
@@ -243,7 +243,7 @@ private fun ShiftPane(s: State, shift: Shift, now: Long, open: (Dlg) -> Unit) {
                     Text(pct1(st.net * 100.0 / shift.goal), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 }
                 LinearProgressIndicator(progress = { (st.net.toFloat() / shift.goal).coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth().height(6.dp), color = GOLD, trackColor = LINE)
-                Note("Цель чистыми · ${rub(shift.goal)} · осталось ${rub(maxOf(0L, shift.goal - st.net))}" + (shift.histNorm?.let { " · историческая норма ${rub(it)} по ${shift.histNormN} сменам: ${pct1(st.net * 100.0 / it)}" } ?: ""))
+                Note("Цель чистыми · ${rub(shift.goal)} · осталось ${rub(maxOf(0L, shift.goal - st.net))}" + (shift.historicalBaseline?.let { " · историческая норма ${rub(it)} по ${shift.histNormN} сменам: ${pctOf(st.net,it)?.let(::pct1) ?: "—"}" } ?: ""))
                 if (st.timeSuspect) Text("Поездок (${hm(st.rideSec)}) больше, чем длится смена. Нажмите на время смены в шапке и поправьте начало.", color = WARN)
                 else if (fc != null) {
                     Text(
@@ -334,7 +334,7 @@ private fun OrderCard(s: State, o: Order, g: Gaps, shift: Shift, open: (Dlg) -> 
     Panel(if (needsReview(o)) WARN else GOLD, Modifier.padding(bottom = 12.dp)) {
         Row(Modifier.fillMaxWidth()) {
             Metric("Оплата пассажира", rubK(o.fare), Modifier.weight(1f), size = 19.sp)
-            Metric("Яндекс" + share(o.service), "−" + rubK(o.service), Modifier.weight(1f), size = 19.sp)
+            Metric("Сервис всего" + share(o.service), "−" + rubK(o.service), Modifier.weight(1f), size = 19.sp)
             Metric("Парк" + share(o.park), "−" + rubK(o.park), Modifier.weight(1f), size = 19.sp)
             Metric("Другие" + share(o.other), "−" + rubK(o.other), Modifier.weight(1f), size = 19.sp)
             Metric("Получено" + (if (o.tips != null && o.tips > 0) " с чаевыми" else ""), rubK(o.income), Modifier.weight(1f), GOOD, size = 19.sp)
@@ -343,7 +343,7 @@ private fun OrderCard(s: State, o: Order, g: Gaps, shift: Shift, open: (Dlg) -> 
             Metric("₽ за км", v.perKm?.let { rubK(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
             Metric("₽ за час поездки", v.perRideHour?.let { rub(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
             Metric("Ожидание до заказа", v.gapBefore?.let { hm(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
-            Metric("₽ за час с ожиданием", v.perHourWithGap?.let { rub(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
+            Metric("₽/ч поездки с паузой перед ней", v.perHourWithGap?.let { rub(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
             Metric("Удержано всего", v.deductedPct?.let { pct1(it) } ?: "—", Modifier.weight(1f), size = 19.sp)
         }
         Note(listOfNotNull(
@@ -352,6 +352,7 @@ private fun OrderCard(s: State, o: Order, g: Gaps, shift: Shift, open: (Dlg) -> 
             when (o.timeSource) { TimeSource.REPORT -> "время из отчёта парка"; TimeSource.SCREENSHOT -> "время по скриншоту"; TimeSource.MANUAL -> "время введено вручную"; TimeSource.UNKNOWN -> "время неизвестно"; TimeSource.CARD -> "время из карточки Яндекс Про" },
             if (o.edited) "исправлен вручную" else null,
         ).joinToString(" · "))
+        Note(o.efficiencyLine())
         if (o.hasCard) Note("Цена ${o.cardPrice?.let { rub(it) } ?: "—"} · оплата пассажира ${rub(o.fare)} · дополнительные услуги ${o.additionalServices?.let { rub(it) } ?: "—"}")
         if (o.hasCard) Row(Modifier.fillMaxWidth()) {
             Metric("Повышенный спрос", o.surge?.let { rub(it) + (pctOf(it, o.fare)?.let { p -> " · ${pct1(p)}" } ?: "") } ?: "—", Modifier.weight(1f), size = 19.sp)
@@ -399,22 +400,20 @@ private fun ShiftList(s: State, limit: Int, open: (Dlg) -> Unit, filter: (Shift)
     }
 }
 
-private val PERIODS = listOf("7 дней", "30 дней", "Этот месяц", "Всё время")
-
-private fun inPeriod(p: Int, t: Long, now: Long) = when (p) {
-    0 -> t >= now - 7 * DAY
-    1 -> t >= now - 30 * DAY
-    2 -> mskYearMonth(t) == mskYearMonth(now)
-    else -> true
-}
-
 @Composable
 private fun HistoryTab(s: State, open: (Dlg) -> Unit) {
-    var period by rememberSaveable { mutableIntStateOf(3) }
+    var period by rememberSaveable { mutableStateOf(FinancePeriod.ALL) }
+    var first by rememberSaveable { mutableStateOf("") }
+    var last by rememberSaveable { mutableStateOf("") }
     var car by rememberSaveable { mutableStateOf<String?>(null) }
     val now = System.currentTimeMillis()
     val cars = s.shifts.filter { it.end != null }.map { it.car }.distinct()
-    val pick: (Shift) -> Boolean = { inPeriod(period, it.start, now) && (car == null || it.car == car) }
+    fun parse(value:String) = runCatching { java.time.LocalDate.parse(value) }.getOrNull()
+    val from=parse(first)
+    val to=parse(last)
+    val selected=period.select(s,now,from,to).filter { car==null || it.car==car }
+    val ids=selected.mapTo(mutableSetOf()) { it.id }
+    val pick: (Shift) -> Boolean = { it.id in ids }
     val all = s.shifts.filter { it.end != null && it.end - it.start >= COMPARABLE_MS && pick(it) }.sortedBy { it.start }
     val done = all.takeLast(20)
     val st = done.map { s.stats(it, it.end!!) }
@@ -422,13 +421,23 @@ private fun HistoryTab(s: State, open: (Dlg) -> Unit) {
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                PERIODS.forEachIndexed { i, n -> Chip(n, period == i) { period = i } }
+                FinancePeriod.entries.forEach { p -> Chip(p.title, period == p) { period = p } }
             }
             if (cars.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Chip("Все машины", car == null) { car = null }
                 cars.forEach { c -> Chip(c, car == c) { car = c } }
             }
-            Heading("Чистая прибыль по сменам")
+            if(period==FinancePeriod.CUSTOM) {
+                Row {
+                    Field("С · ГГГГ-ММ-ДД",first,{first=it},Modifier.weight(1f),number=false)
+                    Field("По · ГГГГ-ММ-ДД",last,{last=it},Modifier.weight(1f),number=false)
+                }
+                if(from==null || to==null || to<from) Note("Введите начальную и конечную даты по порядку.")
+            }
+            Heading("Итоги периода")
+            Note("По дате начала смены в Москве. Прочерк означает, что исходных данных недостаточно.")
+            for ((name,value) in s.finance(selected,now).rows()) TableRow(listOf(name,value))
+            Heading("Результат после учтённых расходов по сменам")
             if (done.isEmpty()) Note("За выбранный период нет завершённых смен от 6 часов.")
             else {
                 Bars(done.map { label(it.start) }, st.map { it.net / 100f }, color = { i, v -> if (v * 100 >= done[i].goal) GOOD else GOLD })
@@ -436,12 +445,12 @@ private fun HistoryTab(s: State, open: (Dlg) -> Unit) {
                     " Расходы прошлых смен из отчёта парка расчётные: плановое топливо и стоимость купленной смены.")
                 Heading("Доход после удержаний в час")
                 val rates = st.map { it.perHour }
-                val avgRate = rates.filterNotNull().takeIf { it.isNotEmpty() }?.average()
+                val avgRate = s.finance(done,now).hourly
                 Bars(done.map { label(it.start) }, rates.map { it?.let { v -> v / 100f } }, color = { _, v -> if (avgRate != null && v * 100 >= avgRate) GOOD else GOLD })
                 Note("Час работы сравнивает смены разной длины честнее, чем итог: 7 000 ₽ за 7 часов лучше, чем 9 000 ₽ за 12." +
                     (avgRate?.let { " Зелёные — выше среднего за период (${rub(it.toLong())}/ч)." } ?: ""))
             }
-            Heading("Средняя чистая прибыль")
+            Heading("Средний результат после расходов")
             TableRow(listOf("Смены от 6 часов", "Чистыми", "В час", "Смен"), header = true)
             for ((name, f) in listOf<Pair<String, (Shift) -> Boolean>>(
                 "Все" to { true }, "Дневные" to { !it.isNight(s.settings) }, "Ночные (с ${s.settings.nightStartHour}:00)" to { it.isNight(s.settings) },
@@ -449,7 +458,7 @@ private fun HistoryTab(s: State, open: (Dlg) -> Unit) {
             )) {
                 val ss = all.filter(f).map { s.stats(it, it.end!!) }
                 if (ss.isEmpty()) continue
-                val rate = ss.mapNotNull { it.perHour }.takeIf { it.isNotEmpty() }?.average()?.toLong()
+                val rate = s.finance(all.filter(f),now).hourly
                 TableRow(listOf(name, rub(ss.sumOf { it.net } / ss.size), rate?.let { rub(it) } ?: "—", "${ss.size}")); Rule()
             }
             if (all.size in 1..4) Note("Средние по ${all.size} ${if (all.size == 1) "смене" else "сменам"} — пока ориентир, а не норма: разброс между сменами большой.")
@@ -473,6 +482,7 @@ private fun OrdersTab(s: State, open: (Dlg) -> Unit) {
     val g = remember(s.orders, s.shifts) { s.gaps() }
     val tariffs = s.orders.map { it.tariff ?: UNKNOWN_TARIFF }.distinct().sorted()
     val payments = s.orders.mapNotNull { it.payment }.distinct().sorted()
+    var sort by rememberSaveable { mutableIntStateOf(0) }
     val review = s.orders.count { needsReview(it) }
     val q = query.trim()
     val filtering = q.isNotEmpty() || tariff != null || payment != null || problems
@@ -495,6 +505,35 @@ private fun OrdersTab(s: State, open: (Dlg) -> Unit) {
             Chip("Любая оплата", payment == null) { payment = null }
             payments.forEach { p -> Chip(p, payment == p) { payment = if (payment == p) null else p } }
             Chip("Требуют проверки · $review", problems) { problems = !problems }
+        }
+        val choices=listOf("По сменам","Выплата","₽/ч заказа","₽/км","Подача","Ожидание","Доля удержаний")
+        Row(Modifier.horizontalScroll(rememberScrollState())) {
+            choices.forEachIndexed { i,name -> Chip(name,sort==i) { sort=i } }
+        }
+        if(sort!=0) {
+            fun score(o:Order): Double? = when(sort) {
+                1 -> o.income.toDouble()
+                2 -> o.workRate?.toDouble()
+                3 -> o.tripKmRate?.toDouble()
+                4 -> o.pickupSec?.toDouble()
+                5 -> o.waitSec?.toDouble()
+                else -> pctOf(o.held,o.fare)
+            }
+            val ranked=s.orders.filter(::match).sortedWith(compareByDescending<Order> { score(it) }.thenByDescending { it.id })
+            LazyColumn(Modifier.weight(1f)) {
+                items(ranked.size) { i ->
+                    val o=ranked[i]
+                    val value=score(o)?.let { when(sort) {
+                        4,5 -> "${it.toLong()} с"
+                        6 -> pct1(it)
+                        else -> rubK(it.toLong())
+                    } } ?: "—"
+                    val sh=s.shifts.firstOrNull { it.id==o.shiftId }
+                    Chip("${o.endAt?.let(::dateIso) ?: "Время неизвестно"} · ${o.tariff ?: UNKNOWN_TARIFF} · $value",openId==o.id) { openId=if(openId==o.id) null else o.id }
+                    if(openId==o.id && sh!=null) OrderCard(s,o,g,sh,open)
+                }
+            }
+            return@Column
         }
         Note("Нажмите на заказ, чтобы раскрыть подробности. " + if (filtering) "Найдено: ${groups.sumOf { it.third.size }}." else "Показаны последние 5 смен; поиск и фильтры ищут по всей истории.")
         LazyColumn(Modifier.weight(1f)) {
@@ -679,10 +718,12 @@ private fun HoursTab(s: State, now: Long) {
         Bars(BUCKETS, b.map { it.perHour?.let { v -> v / 100f } }, color = { _, v -> val top = b.mapNotNull { it.perHour }.maxOrNull() ?: 0; if (v * 100 >= top * 0.9f) GOOD else GOLD })
         TableRow(listOf("Интервал", "Отработано", "Доход", "Заказов", "Средняя выплата", "Загрузка", "₽ / час"), header = true)
         for (x in b) {
-            TableRow(listOf(BUCKETS[x.idx], if (x.workedSec > 0) hm(x.workedSec) else "не работал", if (x.workedSec > 0) rub(x.income) else "—", if (x.workedSec > 0) "${x.orders}" else "—", if (x.orders > 0) rub(x.income / x.orders) else "—",
+            TableRow(listOf(BUCKETS[x.idx], if (!x.observedHours) "границы расчётные" else if (x.workedSec > 0) hm(x.workedSec) else "не работал", if (x.workedSec > 0 || x.orders > 0) rub(x.income) else "—", if (x.workedSec > 0 || x.orders > 0) "${x.orders}" else "—", if (x.orders > 0) rub(x.income / x.orders) else "—",
                 x.loadPct?.let { pct1(it) } ?: "—", x.perHour?.let { rub(it) } ?: "—"))
             Rule()
         }
+        TableRow(listOf("Интервал","Выручка","Средний чек","Пробег поездок","Средняя подача","Среднее ожидание"),header=true)
+        for(x in b) TableRow(listOf(BUCKETS[x.idx],rubK(x.gross),x.avgCheck?.let(::rubK) ?: "—",x.meters?.let(::km) ?: "—",x.pickup?.let { "$it с" } ?: "—",x.wait?.let { "$it с" } ?: "—"))
         val surged = s.orders.filter { it.hasCard && it.endAt != null && (type < 0 || s.shifts.firstOrNull { sh -> sh.id == it.shiftId }?.let { sh -> dayType(sh.start) == type } == true) }
         if (surged.isNotEmpty()) {
             Heading("Повышенный спрос по времени", Modifier.padding(top = 10.dp))
