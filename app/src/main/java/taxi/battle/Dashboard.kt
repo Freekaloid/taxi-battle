@@ -158,13 +158,23 @@ internal fun DashboardPreview() {
             Amount("🚕  Рабство Яндекса",INK,25)
             Note("Предпросмотр · 14:00 — 19:32 · 5 ч 32 мин")
         }
-        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-            listOf("Смена","Заказы","История","Аналитика","Тарифы","Комиссии","Настройки").forEachIndexed { index,name ->
-                Box(Modifier.weight(1f).background(if(index==0) GOLD.copy(alpha=.20f) else PANEL,RoundedCornerShape(12.dp)).height(44.dp),contentAlignment=Alignment.Center) {
-                    Text(name,color=if(index==0) GOLD else DIM,fontWeight=FontWeight.Bold)
-                }
+        DashboardTabs(listOf(0 to "Смена",2 to "Заказы",5 to "Аналитика",1 to "История",6 to "Настройки"),0) {}
+        ActiveDashboard(State(shifts=history+shift,orders=historicalOrders+orders),shift,now,{}) {}
+    }
+}
+
+@Composable
+internal fun DashboardTabs(tabs: List<Pair<Int,String>>, selected: Int, select: (Int) -> Unit) {
+    Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(7.dp)) {
+        tabs.forEach { (id,label) ->
+            val active=id==selected
+            val shape=RoundedCornerShape(12.dp)
+            Box(Modifier.weight(1f).heightIn(min=44.dp).background(if(active) GOLD.copy(alpha=.20f) else PANEL,shape)
+                .border(1.dp,if(active) GOLD else LINE,shape)
+                .clickable { select(id) }.padding(horizontal=5.dp,vertical=8.dp),
+                contentAlignment=Alignment.Center) {
+                Text(label,color=if(active) GOLD else DIM,fontSize=16.sp,fontWeight=FontWeight.Bold)
             }
         }
-        ActiveDashboard(State(shifts=history+shift,orders=historicalOrders+orders),shift,now,{}) {}
     }
 }

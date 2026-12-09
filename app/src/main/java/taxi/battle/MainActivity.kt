@@ -45,7 +45,7 @@ private sealed interface Dlg {
     data class Report(val text: String) : Dlg
 }
 
-private val TABS = listOf("Смена", "История", "Заказы", "Тарифы", "Комиссии", "Аналитика", "Настройки")
+private val TABS = listOf(0 to "Смена", 2 to "Заказы", 5 to "Аналитика", 1 to "История", 6 to "Настройки")
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -88,34 +88,36 @@ private fun App() {
             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             Column(Modifier.weight(1f)) {
                 Text("🚕  Рабство Яндекса", fontFamily = SERIF, fontWeight = FontWeight.Bold, fontSize = 25.sp)
-                Note(if (shift == null) "Смена не открыта" else
+                Note(if (shift == null) date(t) else
                     "${if (shift.onBreak) "Перерыв" else "Смена открыта"} · с ${clock(shift.start)} · ${hm((t-shift.start)/1000)} · ${if (shift.bought) "Купленная смена" else "С комиссией"}",
                     Modifier.clickable(enabled = shift != null) { dlg = Dlg.EditStart })
             }
+            if (shift == null) Note("Смена не открыта")
             val preview by AutoService.preview.collectAsState()
             preview?.review?.let { review ->
                 Secondary("Предпросмотр сбора") { dlg = Dlg.Report(review.display()) }
             }
         }
-        Rule()
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf(0,2,1,5,3,4,6).forEach { i ->
-                val name=TABS[i]
-                Column(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(if(tab==i) GOLD.copy(alpha=.20f) else PANEL).clickable { tab = i }.heightIn(min = 44.dp).padding(horizontal = 4.dp), verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(name, color = if (tab == i) GOLD else DIM, fontSize = 16.sp, fontWeight = if (tab == i) FontWeight.Bold else FontWeight.Normal)
-                    Box(Modifier.padding(top = 4.dp).height(2.dp).width(36.dp).background(if (tab == i) GOLD else Color.Transparent))
-                }
-            }
-        }
-        Rule()
+        DashboardTabs(TABS,if(tab in 3..4) 5 else tab) { tab=it }
         Box(Modifier.weight(1f).fillMaxWidth().padding(top = 10.dp)) {
             when (tab) {
                 0 -> if (shift == null) StartPane(s, t) { dlg = it } else ShiftPane(s, shift, t) { dlg = it }
                 1 -> HistoryTab(s) { dlg = it }
                 2 -> OrdersTab(s) { dlg = it }
-                3 -> TariffsTab(s)
-                4 -> CommissionTab(s, t)
-                5 -> HoursTab(s, t)
+                3, 4, 5 -> Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                        listOf(5 to "Время суток",3 to "Тарифы",4 to "Комиссии").forEach { (id,label) ->
+                            Chip(label,tab==id) { tab=id }
+                        }
+                    }
+                    Box(Modifier.weight(1f)) {
+                        when(tab) {
+                            3 -> TariffsTab(s)
+                            4 -> CommissionTab(s,t)
+                            else -> HoursTab(s,t)
+                        }
+                    }
+                }
                 else -> SettingsTab(s)
             }
         }
