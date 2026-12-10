@@ -120,9 +120,7 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
                 val known=old.orders.associateBy { it.id }
                 for(o in new.orders) {
                     val previous=known[o.id]
-                    if(previous==null || !previous.hasDetails && o.hasDetails) {
-                        if(o.source!="screenshot" || o.hasDetails) orderEvent(d,o)
-                    }
+                    if(previous==null) orderEvent(d,new,o,System.currentTimeMillis())
                 }
             }
             if(working() && reportEnd) {
@@ -160,8 +158,9 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
             updated = if (added == null) current else {
                 val row = ContentValues().apply { put("id",added.id); put("json",json(added).toString()) }
                 database.insertOrThrow("orders",null,row)
-                if(working()) orderEvent(database,added)
-                current.copy(orders = current.orders + added)
+                current.copy(orders = current.orders + added).also { saved ->
+                    if(working()) orderEvent(database,saved,added,now)
+                }
             }
             if(added!=null) archive.automatic(database,updated,now,true,false) { fullJson(updated) }
             database.setTransactionSuccessful()
@@ -173,8 +172,10 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
 
     // ---------- Очередь отправки в Telegram: переживает отсутствие сети и перезапуск ----------
 
-    private fun orderEvent(d:SQLiteDatabase,o:Order) {
-        event(d,"order:${o.id}",orderPage(o))
+    private fun orderEvent(d:SQLiteDatabase,s:State,o:Order,now:Long) {
+        if(!o.reportVerified) return
+        val shift=s.shifts.singleOrNull { it.id==o.shiftId } ?: return
+        event(d,"order:${o.id}",s.orderSummary(o,shift,now))
     }
 
     private fun event(d:SQLiteDatabase,key:String,page:BotPage) {
@@ -208,7 +209,7 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
         val st = s.settings
         val draft = Shift(
             id = newId(), number = if (start >= st.experimentStart) s.nextShiftNumber() else null, car = car, start = start, plannedEnd = plannedEnd,
-            bought = bought, buyCost = buyCost, plannedFuel = plannedFuel, goal = if (isWeekend(start)) st.goalWeekend else st.goalWeekday, odoStart = odo,
+            bought = bought, buyCost = if(bought) buyCost else 0, plannedFuel = plannedFuel, goal = st.goalFor(bought), odoStart = odo,
         )
         val norm = s.histNorm(draft)   // фиксируется на момент начала смены
         s.copy(shifts = (s.shifts + draft.copy(histNorm = norm?.first, histNormN = norm?.second ?: 0)).sortedBy { it.start })
@@ -277,13 +278,13 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
     private fun loose(j: JSONObject) = Loose(j.getLong("id"), j.getLong("shiftId"), j.getLong("at"),
         Details(j.getString("number"), j.optStringOrNull("tariff"), j.optIntOrNull("meters"), j.optIntOrNull("durationSec"), j.optStringOrNull("payment")))
 
-    private fun json(s: Settings): JSONObject = JSONObject().set("goalWeekday", s.goalWeekday).set("goalWeekend", s.goalWeekend).set("buyCost", s.buyCost).set("fuel", s.fuel)
+    private fun json(s: Settings): JSONObject = JSONObject().set("commissionGoal", s.commissionGoal).set("boughtGoal", s.boughtGoal).set("buyCost", s.buyCost).set("fuel", s.fuel)
         .set("parkBoughtPct", s.parkBoughtPct).set("parkNormalPct", s.parkNormalPct).set("nightStartHour", s.nightStartHour).set("shiftHours", s.shiftHours)
         .set("cars", JSONArray(s.cars)).set("experimentStart", s.experimentStart)
 
     private fun settings(j: JSONObject) = Settings().let { d ->
         Settings(
-            j.optLong("goalWeekday", d.goalWeekday), j.optLong("goalWeekend", d.goalWeekend), j.optLong("buyCost", d.buyCost), j.optLong("fuel", d.fuel),
+            j.optLong("commissionGoal", d.commissionGoal), j.optLong("boughtGoal", d.boughtGoal), j.optLong("buyCost", d.buyCost), j.optLong("fuel", d.fuel),
             j.optDouble("parkBoughtPct", d.parkBoughtPct), j.optDouble("parkNormalPct", d.parkNormalPct), j.optInt("nightStartHour", d.nightStartHour), j.optInt("shiftHours", d.shiftHours),
             j.optJSONArray("cars")?.let { a -> List(a.length()) { a.getString(it) } }?.takeIf { it.isNotEmpty() } ?: d.cars, j.optLong("experimentStart", d.experimentStart),
         )
@@ -323,7 +324,13 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
         }
         val raw=j.getJSONObject("settings")
         val settings=settings(raw)
-        checkBackupTypes(raw,json(settings),false)
+        val expected=json(settings)
+        if (!raw.has("commissionGoal") && !raw.has("boughtGoal") && raw.has("goalWeekday") && raw.has("goalWeekend")) {
+            expected.remove("commissionGoal")
+            expected.remove("boughtGoal")
+            expected.put("goalWeekday",0L).put("goalWeekend",0L)
+        }
+        checkBackupTypes(raw,expected,false)
         val state=State(settings,array("shifts",::shift,::json).sortedBy { it.start },array("orders",::order,::json),
             array("entries",::entry,::json),if(legacy && !j.has("loose")) emptyList() else array("loose",::loose,::json))
         fun unique(ids:List<Long>) = ids.all { it in 1 until Long.MAX_VALUE } && ids.distinct().size==ids.size

@@ -699,7 +699,7 @@ private fun SettingsTab(s: State) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val st = s.settings
-    var goalD by remember(st) { mutableStateOf(rubField(st.goalWeekday)) }; var goalE by remember(st) { mutableStateOf(rubField(st.goalWeekend)) }
+    var goalD by remember(st) { mutableStateOf(rubField(st.commissionGoal)) }; var goalE by remember(st) { mutableStateOf(rubField(st.boughtGoal)) }
     var buy by remember(st) { mutableStateOf(rubField(st.buyCost)) }; var fuel by remember(st) { mutableStateOf(rubField(st.fuel)) }
     var pb by remember(st) { mutableStateOf(st.parkBoughtPct.toString()) }; var pn by remember(st) { mutableStateOf(st.parkNormalPct.toString()) }
     var night by remember(st) { mutableStateOf(st.nightStartHour.toString()) }; var hours by remember(st) { mutableStateOf(st.shiftHours.toString()) }
@@ -750,7 +750,7 @@ private fun SettingsTab(s: State) {
         if(uri!=null) preview { requireNotNull(ctx.contentResolver.openInputStream(uri)).bufferedReader().use { it.readText() } }
     }
     pending?.let { b ->
-        fun about(x: State) = "${x.shifts.size} смен, ${x.orders.size} заказов, ${x.entries.size} финансовых записей, ${x.loose.size} несвязанных деталей; цели ${rub(x.settings.goalWeekday)} / ${rub(x.settings.goalWeekend)}" + (x.shifts.maxByOrNull { it.start }?.let { ", последняя смена ${date(it.start)}" } ?: "")
+        fun about(x: State) = "${x.shifts.size} смен, ${x.orders.size} заказов, ${x.entries.size} финансовых записей, ${x.loose.size} несвязанных деталей; цели ${rub(x.settings.commissionGoal)} / ${rub(x.settings.boughtGoal)}" + (x.shifts.maxByOrNull { it.start }?.let { ", последняя смена ${date(it.start)}" } ?: "")
         AlertDialog(
             onDismissRequest = { pending = null }, containerColor = PANEL, titleContentColor = INK, textContentColor = INK,
             title = { Text("Восстановить из копии?", fontFamily = SERIF) },
@@ -776,7 +776,7 @@ private fun SettingsTab(s: State) {
     Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(36.dp)) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Heading("Работа и личные цели")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field("Цель в будни, ₽ чистыми", goalD, { goalD = it }, Modifier.weight(1f)); Field("Цель в выходные, ₽", goalE, { goalE = it }, Modifier.weight(1f)) }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field("Цель с комиссией, ₽", goalD, { goalD = it }, Modifier.weight(1f)); Field("Цель купленной смены, ₽", goalE, { goalE = it }, Modifier.weight(1f)) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field("Покупка смены, ₽", buy, { buy = it }, Modifier.weight(1f)); Field("Топливо на смену (план), ₽", fuel, { fuel = it }, Modifier.weight(1f)) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field("Парк при купленной смене, %", pb, { pb = it }, Modifier.weight(1f)); Field("Парк при комиссии, %", pn, { pn = it }, Modifier.weight(1f)) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field("Ночная смена начинается с, час", night, { night = it }, Modifier.weight(1f)); Field("Длительность смены, часов", hours, { hours = it }, Modifier.weight(1f)) }
@@ -784,7 +784,7 @@ private fun SettingsTab(s: State) {
             Primary("Сохранить настройки") {
                 Store.mutate {
                     it.copy(settings = st.copy(
-                        goalWeekday = kopOf(goalD) ?: st.goalWeekday, goalWeekend = kopOf(goalE) ?: st.goalWeekend, buyCost = kopOf(buy) ?: st.buyCost, fuel = kopOf(fuel) ?: st.fuel,
+                        commissionGoal = kopOf(goalD) ?: st.commissionGoal, boughtGoal = kopOf(goalE) ?: st.boughtGoal, buyCost = kopOf(buy) ?: st.buyCost, fuel = kopOf(fuel) ?: st.fuel,
                         parkBoughtPct = pb.replace(',', '.').toDoubleOrNull() ?: st.parkBoughtPct, parkNormalPct = pn.replace(',', '.').toDoubleOrNull() ?: st.parkNormalPct,
                         nightStartHour = night.toIntOrNull()?.coerceIn(0, 23) ?: st.nightStartHour, shiftHours = hours.toIntOrNull()?.coerceIn(1, 24) ?: st.shiftHours,
                         cars = cars.split(',').map { c -> c.trim() }.filter { c -> c.isNotEmpty() }.ifEmpty { st.cars },
@@ -930,7 +930,7 @@ private fun StartDialog(s: State, bought: Boolean, close: () -> Unit) {
         Field("Одометр на начало, км (необязательно)", odo, { odo = it })
         Field("Топливо по плану, ₽", fuel, { fuel = it })
         if (bought) Field("Стоимость смены, ₽", buy, { buy = it })
-        Note("Цель: ${rub(if (isWeekend(t ?: now)) st.goalWeekend else st.goalWeekday)} чистыми. Историческая норма фиксируется при старте.")
+        Note("Цель: ${rub(st.goalFor(bought))} чистыми. Историческая норма фиксируется при старте.")
     }
 }
 

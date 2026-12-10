@@ -31,7 +31,7 @@ private fun Amount(value: String, color: Color, size: Int) {
 internal fun ShiftDashboard(s: State, sh: Shift?, now: Long, select: (Order) -> Unit) {
     val st=sh?.let { s.stats(it,now) }
     val net=st?.net ?: 0L
-    val goal=sh?.goal ?: if(isWeekend(now)) s.settings.goalWeekend else s.settings.goalWeekday
+    val goal=sh?.goal ?: s.settings.commissionGoal
     val orders=sh?.let { s.ordersOf(it) }.orEmpty()
     Column(verticalArrangement=Arrangement.spacedBy(8.dp)) {
         Row(Modifier.weight(1f),horizontalArrangement=Arrangement.spacedBy(12.dp)) {

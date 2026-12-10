@@ -36,4 +36,41 @@ class BotReportsTest {
         assertNull(state.botPage("history:-1",0))
         assertTrue(State().botPage("history",0)!!.text.contains("Пока нет"))
     }
+
+    @Test fun goalsDependOnPaymentAndPurchaseIsCountedOnce() {
+        val store=OrderStore()
+        store.startShift("auto",0,true,320000,12*HOUR,0,null)
+        val state=store.state.value
+        val shift=state.active!!
+        assertEquals(1600000L,shift.goal)
+        repeat(2) { assertEquals(-320000L,state.stats(shift,HOUR).net) }
+        assertTrue(state.entries.isEmpty())
+        val progress=state.shiftPage(shift,0).text
+        assertTrue(progress.contains("Осталось: 19 200 ₽"))
+        assertTrue(progress.contains("Необходимый темп: 1 600 ₽/ч"))
+        assertFalse(state.shiftPage(shift,12*HOUR).text.contains("Необходимый темп"))
+        val normal=OrderStore()
+        normal.startShift("auto",0,false,320000,12*HOUR,0,null)
+        val original=normal.state.value.active!!
+        assertEquals(1300000L,original.goal)
+        assertEquals(0L,original.buyCost)
+        normal.mutate { it.copy(settings=it.settings.copy(commissionGoal=1)) }
+        assertEquals(original.goal,normal.state.value.active!!.goal)
+    }
+
+    @Test fun receiptUsesSavedShiftAndVerifiedAmounts() {
+        val sh=Shift(1,null,"",0,null,12*HOUR,false,0,0,1300000)
+        val state=State(shifts=listOf(sh),orders=listOf(order))
+        val page=state.orderSummary(order,sh,HOUR)
+        assertTrue(order.reportVerified)
+        assertFalse(order.copy(checked=false).reportVerified)
+        assertFalse(order.copy(payout=1).reportVerified)
+        assertEquals(listOf("detail:1","shift:1","today"),page.buttons.map { it.second })
+        assertEquals(page,state.botPage("order:1",HOUR))
+        assertTrue(page.text.contains("<b>Результат: 730,87 ₽</b>"))
+        assertTrue(state.shiftPage(sh.copy(goal=100),HOUR).text.contains("Цель выполнена"))
+        println(page.text)
+        println("\n"+orderPage(order,true).text)
+        println("\n"+state.shiftPage(sh.copy(end=HOUR),HOUR,"Итог смены").text)
+    }
 }

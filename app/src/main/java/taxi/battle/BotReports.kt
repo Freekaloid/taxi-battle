@@ -9,6 +9,56 @@ private fun cash(value: Long?) = value?.let(::rubK) ?: "—"
 private fun distance(m: Long?) = m?.let { java.math.BigDecimal.valueOf(it,3).stripTrailingZeros().toPlainString().replace('.',',')+" км" } ?: "—"
 private fun duration(s: Long?) = s?.takeIf { it>=0 }?.let { "%d:%02d:%02d".format(Locale.ROOT,it/3600,it/60%60,it%60) } ?: "—"
 private fun safeTariff(value:String?) = value?.takeIf { it in listOf("Эконом","Комфорт","Комфорт+","Комфорт плюс","Бизнес","Business","Premier","Детский","Минивэн","Грузовой","Доставка","Курьер","Вместе","Межгород") } ?: "—"
+internal val Order.reportVerified get() = checked && !repaired && kotlin.math.abs(fare-held-payout)<=EPS &&
+    (finalPayout==null || kotlin.math.abs(finalPayout-income)<=EPS)
+
+private fun goalBlock(sh:Shift, st:ShiftStats, now:Long):String = buildString {
+    appendLine("🎯 <b>ЦЕЛЬ · "+cash(sh.goal)+"</b>")
+    if(sh.goal<=0) { append("Цель не задана"); return@buildString }
+    val percent=100.0*st.net/sh.goal
+    val bars=(percent/10).toInt().coerceIn(0,10)
+    appendLine("█".repeat(bars)+"░".repeat(10-bars)+" "+pct1(percent))
+    val gap=sh.goal-st.net
+    if(gap<=0) { append("Цель выполнена · превышение "+cash(-gap)); return@buildString }
+    append("Осталось: "+cash(gap))
+    val left=sh.plannedEnd-now
+    if(sh.end==null && left>0) {
+        appendLine()
+        appendLine("До конца плана: "+hm(left/1000))
+        append("Необходимый темп: "+rub(Math.round(gap.toDouble()*HOUR/left))+"/ч")
+    } else append(if(sh.end==null) " · плановое время закончилось" else " · цель не выполнена")
+}
+
+private fun State.shiftBlock(sh:Shift, st:ShiftStats, title:String, showHeld:Boolean):String = buildString {
+    appendLine("📊 <b>"+title+" · "+hm(st.elapsedSec)+"</b>")
+    appendLine("Выручка: "+cash(st.gross))
+    if(showHeld) appendLine("Удержания: "+cash(st.service+st.park+st.other))
+    appendLine("После удержаний: "+cash(st.income-st.extraIncome))
+    if(st.extraIncome!=0L) appendLine("Прочие доходы: "+cash(st.extraIncome))
+    appendLine("Расходы: "+cash(-st.costs)+if(!st.fuelActual && st.fuel>0) " (топливо по плану)" else "")
+    appendLine("<b>Результат: "+cash(st.net)+"</b>")
+    val meters=completeSum(ordersOf(sh).map { it.meters?.toLong() })
+    appendLine("Заказов: "+st.orders+" · "+distance(meters))
+    append((st.netPerHour?.let(::rub) ?: "—")+"/ч после расходов")
+}
+
+internal fun State.orderSummary(o:Order,sh:Shift,now:Long):BotPage {
+    val st=stats(sh,now)
+    val hold=pctOf(o.held,o.fare)?.let { String.format(Locale.ROOT,"%.2f",it).replace('.',',')+"%" } ?: "—"
+    val body=buildString {
+        appendLine("✅ <b>ЗАКАЗ УЧТЁН · "+safeTariff(o.tariff)+"</b>")
+        appendLine("<b>"+(if(o.income>0) "+" else "")+cash(o.income)+"</b>")
+        appendLine("Пассажир "+cash(o.fare)+" · удержано "+hold)
+        appendLine(distance(o.meters?.toLong())+" · "+duration(o.workSeconds)+" с подачей")
+        appendLine((o.workRate?.let(::rub) ?: "—")+"/ч · "+cash(o.tripKmRate)+"/км")
+        appendLine("━━━━━━━━━━━━")
+        appendLine(shiftBlock(sh,st,"СМЕНА",false))
+        appendLine("━━━━━━━━━━━━")
+        append(goalBlock(sh,st,now))
+    }
+    return BotPage(body,listOf("🧾 Подробнее" to "detail:"+o.id,"📊 Смена" to "shift:"+sh.id,"📈 Моя статистика" to "today"))
+}
+
 internal fun orderPage(o: Order, details: Boolean=false): BotPage {
     val held=o.held
     val text=buildString {
@@ -17,6 +67,7 @@ internal fun orderPage(o: Order, details: Boolean=false): BotPage {
         if(details) {
             appendLine("\n<b>Расчёт заказа</b>")
             appendLine(o.efficiencyLine())
+            appendLine("Финансовая сверка: "+if(o.reportVerified) "сошлась" else "не подтверждена")
             appendLine("Цена ${cash(o.cardPrice)}")
             appendLine("Сервис всего ${cash(o.service)}")
             appendLine("  Комиссия Яндекса ${cash(o.serviceCommission)}, в ней НДС ${cash(o.vat)}")
@@ -35,30 +86,12 @@ internal fun orderPage(o: Order, details: Boolean=false): BotPage {
         appendLine("${distance(o.meters?.toLong())} · поездка ${duration(o.durationSec?.toLong())} · всего ${duration(o.workSeconds)}")
         append("${cash(o.workRate)}/ч с подачей и ожиданием · ${cash(o.tripKmRate)}/км")
     }
-    return BotPage(text,listOf(if(details) "Кратко" to "order:${o.id}" else "Подробнее" to "detail:${o.id}")+menu)
+    return BotPage(text,listOf(if(details) "← К сводке" to "order:${o.id}" else "Подробнее" to "detail:${o.id}")+menu)
 }
 
 internal fun State.shiftPage(sh:Shift, now:Long, title:String="Смена"):BotPage {
     val s=stats(sh,now)
-    val os=ordersOf(sh)
-    fun total(values:List<Long?>,show:(Long?)->String):String {
-        if(values.isEmpty()) return show(0)
-        val known=values.filterNotNull()
-        if(known.isEmpty()) return "—"
-        return show(known.sum())+if(known.size==values.size) "" else " (частично)"
-    }
-    return BotPage(buildString {
-        appendLine("📍 <b>$title</b> · ${dateIso(sh.start).take(16)}")
-        appendLine("После расходов <b>${cash(s.net)}</b>")
-        appendLine("${duration(s.elapsedSec)} · заказов ${s.orders} · ${total(os.map { it.meters?.toLong() },::distance)}")
-        appendLine()
-        appendLine("Выручка ${cash(s.gross)} · удержано ${cash(s.service+s.park+s.other)}")
-        appendLine("После удержаний <b>${cash(s.income)}</b> · чаевые по заказам ${total(os.map { it.tips },::cash)}")
-        appendLine("Расходы ${cash(s.costs)} (топливо ${if(s.fuelActual) "факт" else "план"} ${cash(s.fuel)}, покупка смены ${cash(s.buyCost)}, прочие ${cash(s.otherCosts)})")
-        appendLine("Средний чек ${cash(s.avgCheck)} · средняя выплата ${cash(s.avgPayout)}")
-        appendLine("Доход после удержаний за час смены ${cash(s.perHour)}")
-        append("Выплата за час с заказами ${cash(finance(listOf(sh),now).perWorkHour)}")
-    },menu)
+    return BotPage(shiftBlock(sh,s,title,true)+"\n━━━━━━━━━━━━\n"+goalBlock(sh,s,now),menu)
 }
 
 internal fun State.botPage(action:String, now:Long):BotPage? {
@@ -79,10 +112,11 @@ internal fun State.botPage(action:String, now:Long):BotPage? {
         buttons += "Меню" to "menu"
         return BotPage("🧾 <b>Заказы · ${orders.size}</b>\nСтраница ${current+1} из ${last+1}. Выберите заказ по времени (МСК) и выплате.",buttons,receiptCount)
     }
+    if(action.startsWith("shift:")) return shifts.singleOrNull { it.id==action.substringAfter(':').toLongOrNull() }?.let { shiftPage(it,now) }
     if(action=="shift") return active?.let { shiftPage(it,now) } ?: BotPage("Активной смены нет.",menu)
     if(action.startsWith("detail:") || action.startsWith("order:")) {
         val id=action.substringAfter(':').toLongOrNull() ?: return null
-        return orders.singleOrNull { it.id==id }?.let { orderPage(it,action.startsWith("detail:")) } ?: BotPage("Заказ отсутствует в истории.",menu)
+        return orders.singleOrNull { it.id==id }?.let { if(action.startsWith("detail:")) orderPage(it,true) else { val o=it; shifts.singleOrNull { sh -> sh.id==o.shiftId }?.let { sh -> orderSummary(o,sh,now) } ?: orderPage(o) } } ?: BotPage("Заказ отсутствует в истории.",menu)
     }
     val title=periods.firstOrNull { it.second==action }?.first ?: return null
     val selected=if(action=="closed") shifts.filter { it.end!=null } else FinancePeriod.entries.single { it.key==action }.select(this,now)

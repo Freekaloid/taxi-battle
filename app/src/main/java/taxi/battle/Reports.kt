@@ -369,7 +369,7 @@ fun State.aiExport(now: Long): String {
         appendLine()
         appendLine("## Настройки")
         val st = settings
-        appendLine("Цель чистыми: будни ${money(st.goalWeekday)}, выходные ${money(st.goalWeekend)}. Покупка смены ${money(st.buyCost)}. Плановое топливо ${money(st.fuel)}. " +
+        appendLine("Цель чистыми: с комиссией ${money(st.commissionGoal)}, при покупке ${money(st.boughtGoal)}. Покупка смены ${money(st.buyCost)}. Плановое топливо ${money(st.fuel)}. " +
             "Ночная смена — с ${st.nightStartHour}:00. Плановая длительность ${st.shiftHours} ч. Автомобили: ${st.cars.joinToString(", ")}.")
         appendLine()
         appendLine("## Сводка")
@@ -491,7 +491,7 @@ fun State.importReport(text: String, newId: () -> Long): ImportResult {
         val shift = Shift(
             id = newId(), number = null, car = settings.cars.first(), start = start, end = g.last().o.endAt, plannedEnd = start + settings.shiftHours * HOUR,
             bought = bought, buyCost = settings.buyCost, plannedFuel = settings.fuel,
-            goal = if (isWeekend(start)) settings.goalWeekend else settings.goalWeekday, imported = true,
+            goal = settings.goalFor(bought), imported = true,
         )
         s = s.copy(shifts = (s.shifts + shift).sortedBy { it.start }, orders = s.orders + g.map { it.o.copy(id = newId(), shiftId = shift.id) })
         newShifts++; added += g.size
@@ -513,7 +513,7 @@ fun State.migrateLegacy(old: List<LegacyShift>, newId: () -> Long): State {
         val shift = Shift(
             id = newId(), number = if (ls.start >= settings.experimentStart) s.nextShiftNumber() else null, car = settings.cars.first(),
             start = ls.start, end = ls.end, plannedEnd = ls.start + settings.shiftHours * HOUR, bought = ls.bought, buyCost = settings.buyCost,
-            plannedFuel = settings.fuel, goal = if (isWeekend(ls.start)) settings.goalWeekend else settings.goalWeekday,
+            plannedFuel = settings.fuel, goal = settings.goalFor(ls.bought),
         )
         s = s.copy(shifts = s.shifts + shift)
         for (lo in ls.orders.sortedBy { it.time }) {

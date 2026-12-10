@@ -167,7 +167,7 @@ object Telegram {
         val last = cur ?: s.shifts.lastOrNull()
         when (cmd) {
             "/status", "/report" -> Store.enqueue((if(cmd=="/report" && last!=null) s.shiftPage(last,now) else s.botPage("shift",now)!!).message())
-            "/last" -> Store.enqueue((s.orders.maxByOrNull { it.sortKey }?.let { orderPage(it) } ?: BotPage("Заказов пока нет.",emptyList())).message())
+            "/last" -> Store.enqueue((s.orders.maxByOrNull { it.sortKey }?.let { s.botPage("order:"+it.id,System.currentTimeMillis()) } ?: BotPage("Заказов пока нет.",emptyList())).message())
             "/start","/menu" -> Store.enqueue(s.botPage("menu",now)!!.message())
             "/history" -> Store.enqueue(s.botPage("history",now)!!.message())
             "/stats","/compare","/week" -> Store.enqueue(s.botPage(if(cmd=="/week") "week" else "today",now)!!.message())

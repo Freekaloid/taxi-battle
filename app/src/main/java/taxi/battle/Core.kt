@@ -26,8 +26,8 @@ const val EXPERIMENT_START = 1796331600000L
 enum class TimeSource { REPORT, SCREENSHOT, MANUAL, UNKNOWN, CARD }
 
 data class Settings(
-    val goalWeekday: Long = 11_000_00,
-    val goalWeekend: Long = 14_000_00,
+    val commissionGoal: Long = 13_000_00,
+    val boughtGoal: Long = 16_000_00,
     val buyCost: Long = 3_200_00,
     val fuel: Long = 2_500_00,
     val parkBoughtPct: Double = 4.5,
@@ -37,6 +37,8 @@ data class Settings(
     val cars: List<String> = listOf("DongFeng Shine Max"),
     val experimentStart: Long = EXPERIMENT_START,
 )
+
+fun Settings.goalFor(bought: Boolean) = if (bought) boughtGoal else commissionGoal
 
 data class Order(
     val id: Long,

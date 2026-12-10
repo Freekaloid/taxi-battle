@@ -17,7 +17,7 @@ internal fun verifyBackups(ctx:Context) {
         store.init(ctx)
         val now=System.currentTimeMillis()
         val sh=Shift(1,null,"fixture",now-HOUR,null,now+HOUR,false,0,0,10000)
-        store.mutate { it.copy(shifts=listOf(sh),settings=it.settings.copy(goalWeekday=1234567)) }
+        store.mutate { it.copy(shifts=listOf(sh),settings=it.settings.copy(commissionGoal=1234567)) }
         check(store.backups.value.single().kind=="daily")
         val o=Order(2,1,105000,26663,1050,4200,73087,tips=null,number="99999999",meters=24000,
             tax=4200,vat=4056,finalPayout=73087,recognized=mapOf("Чаевые" to null,"Ставка" to "0%"))
