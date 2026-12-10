@@ -24,8 +24,8 @@ private fun safeTariff(value:String?) = value?.takeIf { it in listOf("Эконо
 internal val Order.reportVerified get() = checked && !repaired && kotlin.math.abs(fare-held-payout)<=EPS &&
     (finalPayout==null || kotlin.math.abs(finalPayout-income)<=EPS)
 
-private fun goalBlock(sh:Shift, st:ShiftStats, now:Long):String = buildString {
-    appendLine("🎯 <b>ДОСТИЖЕНИЕ ЦЕЛИ</b>\n")
+private fun goalBlock(sh:Shift, st:ShiftStats, now:Long, compact:Boolean=false):String = buildString {
+    if(compact) append("🎯 <b>Цель</b> · ") else appendLine("🎯 <b>ДОСТИЖЕНИЕ ЦЕЛИ</b>\n")
     if(sh.goal<=0) { append("Цель не задана"); return@buildString }
     val percent=100.0*st.net/sh.goal
     val bars=Math.round(percent.coerceIn(0.0,100.0)/10).toInt()
@@ -33,26 +33,29 @@ private fun goalBlock(sh:Shift, st:ShiftStats, now:Long):String = buildString {
     append("▰".repeat(bars)+"▱".repeat(10-bars)+" <b>"+pct1(percent)+"</b>")
     val gap=sh.goal-st.net
     if(gap<=0) {
-        append(divider+"🟢 <b>Цель выполнена</b>\nПревышение: "+cash(-gap))
+        if(compact) append("\n🟢 <b>Цель выполнена · +"+cash(-gap)+"</b>")
+        else append(divider+"🟢 <b>Цель выполнена</b>\nПревышение: "+cash(-gap))
         return@buildString
     }
-    append("\n\nОсталось заработать: <b>"+rub(gap)+"</b>")
+    append(if(compact) "\nОсталось " else "\n\nОсталось заработать: ")
+    append("<b>"+rub(gap)+"</b>")
     val at=sh.end ?: now
     val left=sh.plannedEnd-at
     if(sh.end==null && left>0) {
-        append("\nОсталось времени: "+duration(left/1000))
-        append("\nНеобходимый темп: <b>"+rub(Math.round(gap.toDouble()*HOUR/left))+"/ч</b>")
+        if(compact) append(" за <b>"+duration(left/1000)+"</b>") else append("\nОсталось времени: "+duration(left/1000))
+        append(if(compact) "\nНужный темп: " else "\nНеобходимый темп: ")
+        append("<b>"+rub(Math.round(gap.toDouble()*HOUR/left))+"/ч</b>")
     } else append(if(sh.end==null) "\nПлановое время закончилось" else "\nСмена завершена")
     val planLength=sh.plannedEnd-sh.start
     if(planLength<=0) return@buildString
     val elapsed=(at-sh.start).coerceIn(0L,planLength)
     val planned=Math.round(sh.goal.toDouble()*elapsed/planLength)
     val delta=st.net-planned
-    append(divider)
+    append(if(compact) "\n" else divider)
     when {
         kotlin.math.abs(delta)<50 -> append("🟢 <b>Работа по плану</b>")
-        delta<0 -> append("🟠 <b>Отставание от плана: "+rub(-delta)+"</b>\nТекущий результат ниже планового.")
-        else -> append("🟢 <b>Опережение плана: "+rub(delta)+"</b>\nТекущий результат выше планового.")
+        delta<0 -> append("🟠 <b>Отставание от плана: "+rub(-delta)+"</b>"+if(compact) "" else "\nТекущий результат ниже планового.")
+        else -> append("🟢 <b>Опережение плана: "+rub(delta)+"</b>"+if(compact) "" else "\nТекущий результат выше планового.")
     }
 }
 
@@ -80,13 +83,13 @@ internal fun State.orderSummary(o:Order,sh:Shift,now:Long,purchaseCovered:Boolea
     val hold=pctOf(o.held,o.fare)?.let { String.format(Locale.ROOT,"%.2f",it).replace('.',',')+"%" } ?: "—"
     val ordinal=ordersOf(sh).indexOfFirst { it.id==o.id }+1
     val body=buildString {
-        appendLine("🚕 <b>"+safeTariff(o.tariff)+" · Заказ №"+ordinal+"</b>\n")
-        appendLine("<b>"+(if(o.income>0) "+" else "")+cash(o.income)+"</b>\n")
-        appendLine(cash(o.fare)+" пассажир · "+hold+" удержано")
+        appendLine("🚕 <b>"+safeTariff(o.tariff)+" · Заказ №"+ordinal+"</b>")
+        appendLine("<b>"+(if(o.income>0) "+" else "")+cash(o.income)+"</b>")
+        appendLine("Пассажир "+cash(o.fare)+" · удержано "+hold)
         appendLine(distance(o.meters?.toLong())+" · "+duration(o.workSeconds))
         append("⚡ <b>"+(o.workRate?.let(::rub) ?: "—")+"/ч</b> · "+cash(o.tripKmRate)+"/км")
-        if(purchaseCovered) append("\n\n<b>Покупка смены окупилась</b> · выплаты покрыли "+cash(sh.buyCost))
-        append(divider+goalBlock(sh,st,now))
+        if(purchaseCovered) append("\n<b>Покупка смены окупилась</b> · "+cash(sh.buyCost))
+        append("\n\n"+goalBlock(sh,st,now,compact=true))
     }
     return BotPage(body,listOf("🧾 Детали заказа" to "detail:"+o.id,"📊 Анализ смены" to "shift:"+sh.id,"📈 Моя статистика" to "today"))
 }
