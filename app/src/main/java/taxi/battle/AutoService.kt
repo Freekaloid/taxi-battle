@@ -67,6 +67,7 @@ class AutoService : AccessibilityService() {
     private var subtitle: TextView? = null
     private var job: Job? = null
     private val run = PilotRun()
+    private var datePrompt: android.app.AlertDialog? = null
     private var resetLabel: Job? = null
     private var committed = false
     private var workingAtStart = false
@@ -107,7 +108,7 @@ class AutoService : AccessibilityService() {
         loadMode(this)
         running.value = true
         showButton()
-        scope.launch { working.collect { titleView?.text = if(it) "СБОР" else "ТЕСТОВЫЙ · СБОР" } }
+        scope.launch { working.collect { if (!it) datePrompt?.dismiss(); titleView?.text = if(it) "СБОР" else "ТЕСТОВЫЙ · СБОР" } }
     }
 
     private fun stop(code: PilotStop) {
@@ -123,9 +124,11 @@ class AutoService : AccessibilityService() {
             val activePackage = foreground?.packageName?.toString()
             @Suppress("DEPRECATION")
             foreground?.recycle()
+            if (activePackage != null && activePackage != YP && activePackage != packageName) datePrompt?.dismiss()
             if (activePackage != null) button?.visibility =
                 if (activePackage == YP) android.view.View.VISIBLE else android.view.View.GONE
         }
+        if (datePrompt != null && e.packageName?.toString() == YP && e.text.any { PilotFrame.dangerous(it.toString()) }) datePrompt?.dismiss()
         if (job?.isActive != true) return
         revision++
         val source = sourceOf(e.packageName, packageName)
@@ -141,9 +144,10 @@ class AutoService : AccessibilityService() {
         if (activeWindow()?.id != windowId) stop(PilotStop.WINDOW)
     }
 
-    override fun onInterrupt() { if (job?.isActive == true) stop(PilotStop.SERVICE) }
+    override fun onInterrupt() { datePrompt?.dismiss(); if (job?.isActive == true) stop(PilotStop.SERVICE) }
 
     override fun onDestroy() {
+        datePrompt?.dismiss()
         running.value = false
         scope.cancel()
         if (client.isInitialized()) recognizer.close()
@@ -276,8 +280,38 @@ class AutoService : AccessibilityService() {
         toast(if(committed && code != PilotStop.SAVED) "Заказ сохранён. Возврат прерван." else code.reason)
     }
 
+    private fun offerDateConfirmation() {
+        val candidate = preview.value ?: return
+        val shift = Store.state.value.active ?: return
+        if (!workingAtStart || !working.value || shift.id != shiftId) return
+        val date = candidate.suggestDate(Store.state.value,System.currentTimeMillis()) ?: return
+        val formatted = date.format(java.time.format.DateTimeFormatter.ofPattern("dd.MM.yyyy"))
+        val dialog = android.app.AlertDialog.Builder(this,android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Подтвердите дату заказа")
+            .setMessage("Сохранить заказ за $formatted в текущую смену?")
+            .setNegativeButton("Пропустить") { _,_ -> lastResult.value = null }
+            .setPositiveButton("Сохранить") { _,_ ->
+                if (!working.value || lastResult.value != PilotStop.DATE || preview.value !== candidate ||
+                    Store.state.value.active?.id != shift.id) return@setPositiveButton
+                confirmDate(candidate,date)
+                val code = lastResult.value ?: return@setPositiveButton
+                committed = code == PilotStop.SAVED
+                result(code)
+            }.create()
+        dialog.window?.apply {
+            setType(WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY)
+            addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL)
+            clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            setGravity(Gravity.TOP or Gravity.END)
+        }
+        dialog.setOnDismissListener { if (datePrompt === dialog) datePrompt = null }
+        datePrompt = dialog
+        dialog.show()
+    }
+
     private fun autopilot() {
         if (job?.isCompleted == false || !run.begin(SystemClock.elapsedRealtime())) return
+        datePrompt?.dismiss()
         resetLabel?.cancel()
         committed = false
         trace = PilotTrace()
@@ -309,6 +343,7 @@ class AutoService : AccessibilityService() {
                 result(PilotStop.DONE)
             } catch (e: Halt) {
                 result(e.causeCode)
+                if (e.causeCode == PilotStop.DATE) offerDateConfirmation()
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
