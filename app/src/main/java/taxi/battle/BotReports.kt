@@ -56,7 +56,7 @@ private fun goalBlock(sh:Shift, st:ShiftStats, now:Long):String = buildString {
     }
 }
 
-private fun State.shiftBlock(sh:Shift, st:ShiftStats, title:String, showPayout:Boolean):String = buildString {
+private fun State.shiftBlock(sh:Shift, st:ShiftStats, title:String):String = buildString {
     appendLine("💰 <b>"+title+"</b>\n")
     appendLine("<b>"+cash(st.net)+"</b> после расходов\n")
     val meters=completeSum(ordersOf(sh).map { it.meters?.toLong() })
@@ -64,7 +64,7 @@ private fun State.shiftBlock(sh:Shift, st:ShiftStats, title:String, showPayout:B
     appendLine("📊 Средний темп: "+(st.netPerHour?.let(::rub) ?: "—")+"/ч\n")
     appendLine("Выручка: "+cash(st.gross))
     appendLine("Удержания: "+cash(st.service+st.park+st.other))
-    if(showPayout) appendLine("После удержаний: "+cash(st.income-st.extraIncome))
+    appendLine("После удержаний: "+cash(st.income-st.extraIncome))
     if(st.extraIncome!=0L) appendLine("Прочие доходы: "+cash(st.extraIncome))
     append("Расходы: "+cash(st.costs)+if(!st.fuelActual && st.fuel>0) " (топливо по плану)" else "")
 }
@@ -85,7 +85,6 @@ internal fun State.orderSummary(o:Order,sh:Shift,now:Long,purchaseCovered:Boolea
         appendLine(cash(o.fare)+" пассажир · "+hold+" удержано")
         appendLine(distance(o.meters?.toLong())+" · "+duration(o.workSeconds))
         append("⚡ <b>"+(o.workRate?.let(::rub) ?: "—")+"/ч</b> · "+cash(o.tripKmRate)+"/км")
-        append(divider+shiftBlock(sh,st,"ЗАРАБОТАНО ЗА СМЕНУ",false))
         if(purchaseCovered) append("\n\n<b>Покупка смены окупилась</b> · выплаты покрыли "+cash(sh.buyCost))
         append(divider+goalBlock(sh,st,now))
     }
@@ -124,7 +123,7 @@ internal fun orderPage(o: Order, details: Boolean=false): BotPage {
 
 internal fun State.shiftPage(sh:Shift, now:Long, title:String="Смена"):BotPage {
     val s=stats(sh,now)
-    return BotPage(shiftBlock(sh,s,title,true)+divider+goalBlock(sh,s,now),menu)
+    return BotPage(shiftBlock(sh,s,title)+divider+goalBlock(sh,s,now),menu)
 }
 
 internal fun State.botPage(action:String, now:Long):BotPage? {
