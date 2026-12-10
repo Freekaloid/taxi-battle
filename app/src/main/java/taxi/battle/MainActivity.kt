@@ -856,11 +856,12 @@ private fun SettingsTab(s: State) {
             }
             if(working && outcome==PilotStop.DATE && assessment!=null) {
                 val candidate=requireNotNull(assessment)
-                var date by remember(candidate) { mutableStateOf("") }
+                val suggested = remember(candidate,s) { candidate.suggestDate(s,System.currentTimeMillis()) }
+                var date by remember(candidate,suggested) { mutableStateOf(suggested?.toString().orEmpty()) }
                 Field("Дата карточки, ГГГГ-ММ-ДД",date,{date=it},number=false)
                 val parsed=runCatching { java.time.LocalDate.parse(date.trim()) }.getOrNull()
                 Note("Подтверждённая сегодняшняя дата действует для следующих поездок этой рабочей смены, начатых после подтверждения.")
-                if(parsed!=null) Secondary("Подтвердить дату и сохранить") { AutoService.confirmDate(candidate,parsed) }
+                if(parsed!=null) Secondary("Сохранить заказ за $parsed") { AutoService.confirmDate(candidate,parsed) }
             }
             if(assessment==null) outcome?.let { Note(it.reason) }
             assessment?.let { result ->

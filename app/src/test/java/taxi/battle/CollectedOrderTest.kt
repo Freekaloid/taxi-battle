@@ -44,6 +44,16 @@ class CollectedOrderTest {
         assertEquals(PilotStop.DATE,subsequent.resolve(saved,midnight+DAY).code)
         assertEquals(PilotStop.NO_SHIFT,subsequent.copy(historyDate=jan.minusYears(1)).resolve(saved,now+60000L).code)
     }
+    @Test fun suggestsOneValidatedDateButRequiresConfirmation() {
+        val s=State(shifts=listOf(shift.copy(end=null)))
+        val now=midnight+180000L
+        assertEquals(jan,candidate.suggestDate(s,now))
+        assertEquals(PilotStop.DATE,candidate.resolve(s,now).code)
+        assertEquals(PilotStop.SAVED,candidate.resolve(s,now,jan).code)
+        val conflict=candidate.copy(historyDate=jan.plusDays(1))
+        assertNull(conflict.suggestDate(s,now))
+        assertEquals(PilotStop.DATE,conflict.resolve(s,now,jan).code)
+    }
     @Test fun tabletTestShiftRejectsWorkingOrder() {
         assertEquals(PilotStop.NO_SHIFT,candidate.copy(historyDate=jan).resolve(
             State(shifts=listOf(shift.copy(id=1796562285408L))),midnight+DAY).code)

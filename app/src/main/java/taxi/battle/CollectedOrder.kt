@@ -20,6 +20,20 @@ internal fun historyDay(parts: List<String>, now: Long): LocalDate? {
     return dates.distinct().singleOrNull()
 }
 
+// Offer a date only when a fully validated order belongs to the active shift.
+// The owner confirms the year that is absent from the card.
+internal fun PilotAssessment.suggestDate(state: State, now: Long): LocalDate? {
+    val sh = state.active ?: return null
+    if (historyDate != null || card.header?.date != null) return null
+    val first = dayAt(sh.start)
+    val last = dayAt(minOf(now, sh.plannedEnd))
+    return (first.year..last.year).mapNotNull { year ->
+        readCardHeader("${card.header?.dateText} $year · 00:00")?.date
+    }.filter { date ->
+        date in first..last && resolve(state,now,date).order?.shiftId == sh.id
+    }.singleOrNull()
+}
+
 internal data class SaveDecision(val code: PilotStop, val order: Order? = null)
 
 internal fun PilotAssessment.resolve(state: State, now: Long, confirmed: LocalDate? = null): SaveDecision {
@@ -39,7 +53,7 @@ internal fun PilotAssessment.resolve(state: State, now: Long, confirmed: LocalDa
     val known = listOfNotNull(h.date, historyDate).distinct()
     val fixed = confirmed ?: known.singleOrNull()
     if (fixed != null && (!matches(fixed) || h.date?.let { it != fixed } == true)) return stop(PilotStop.DATE)
-    if (confirmed == null && (known.size > 1 || historyDate?.let { !matches(it) } == true)) return stop(PilotStop.DATE)
+    if (known.size > 1 || historyDate?.let { !matches(it) || (confirmed != null && confirmed != it) } == true) return stop(PilotStop.DATE)
     val years = state.shifts.flatMap { shift ->
         dayAt(shift.start).year..dayAt(shift.end ?: minOf(now,shift.plannedEnd)).year
     }.distinct()
