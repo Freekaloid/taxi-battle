@@ -59,7 +59,7 @@ internal fun readRoute(root: AccessibilityNodeInfo?, window: Int): RouteView {
     fun visit(n: AccessibilityNodeInfo, path: List<Int>) {
         try {
             if(n.windowId!=window || n.packageName?.toString()!=AutoService.YP) halt(PilotStop.WINDOW)
-            if(++count>1600 || path.size>64) halt(PilotStop.SCREEN)
+            if(++count>1600 || path.size>64) halt(PilotStop.TREE_LIMIT)
             if(n.isVisibleToUser) {
                 val text=n.text?.toString().orEmpty()
                 val desc=n.contentDescription?.toString().orEmpty()

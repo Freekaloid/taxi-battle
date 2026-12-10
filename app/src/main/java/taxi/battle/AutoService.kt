@@ -387,10 +387,12 @@ class AutoService : AccessibilityService() {
     private suspend fun pilot() {
         preparedFrame(checkContext = ::checkContext, prepare = ::prepare) {
             trace?.add(event(TraceCode.CONTEXT_RECHECK))
-            val home = route(PilotScreen.HOME)
+            val home = route()
+            if(home.screen != PilotScreen.HOME) halt(PilotStop.HOME_UNCONFIRMED)
             clickRoute(home.profile ?: halt(PilotStop.SCREEN))
         }
         var view = arrived(PilotScreen.PROFILE)
+        var refreshed = 0
         var scrolls = 0
         var previousContent: List<Pair<String, Bounds>>? = null
         while (true) {
@@ -410,7 +412,12 @@ class AutoService : AccessibilityService() {
                 clickRoute(native)
                 break
             }
-            if (fresh.profilePanel != panel || fresh.profileContent(panel) != content) halt(PilotStop.PROFILE_CHANGED)
+            if (fresh.profilePanel != panel || fresh.profileContent(panel) != content) {
+                if (++refreshed > 2) halt(PilotStop.PROFILE_CHANGED)
+                view = fresh
+                continue
+            }
+            refreshed = 0
             if (fallback != null) {
                 tapRow(fallback)
                 break
@@ -498,7 +505,7 @@ class AutoService : AccessibilityService() {
                 clearPath((current.left+current.right)/2,cy,cy)
             }
             if(!accepted)
-                halt(PilotStop.SCREEN)
+                halt(PilotStop.CLICK_REFUSED)
         } else {
             val current=route().items.singleOrNull { it.path==item.path && it==item } ?: halt(PilotStop.MOVED)
             tapRow(OcrLine("",current.box.left,current.box.top,current.box.right,current.box.bottom))
