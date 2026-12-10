@@ -175,12 +175,18 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
     private fun orderEvent(d:SQLiteDatabase,s:State,o:Order,now:Long) {
         if(!o.reportVerified) return
         val shift=s.shifts.singleOrNull { it.id==o.shiftId } ?: return
-        event(d,"order:${o.id}",s.orderSummary(o,shift,now))
+        val milestone="purchase:${shift.id}"
+        val covered=s.purchaseCoveredBy(o,shift) && !d.rawQuery(
+            "SELECT 1 FROM telegram_events WHERE event=?",arrayOf(milestone)).use { it.moveToFirst() }
+        if(event(d,"order:${o.id}",s.orderSummary(o,shift,now,covered)) && covered) {
+            d.execSQL("INSERT INTO telegram_events(event) VALUES(?)",arrayOf(milestone))
+        }
     }
 
-    private fun event(d:SQLiteDatabase,key:String,page:BotPage) {
+    private fun event(d:SQLiteDatabase,key:String,page:BotPage):Boolean {
         val inserted=d.insertWithOnConflict("telegram_events",null,ContentValues().apply { put("event",key) },SQLiteDatabase.CONFLICT_IGNORE)
         if(inserted!=-1L) d.insertOrThrow("outbox",null,ContentValues().apply { put("json",page.message().put("event",key).toString()) })
+        return inserted!=-1L
     }
 
     @Synchronized internal fun periodic(now:Long) {

@@ -7,56 +7,89 @@ private val menu = listOf("Смена" to "shift", "Статистика" to "to
 private val periods = FinancePeriod.entries.filter { it !in listOf(FinancePeriod.SHIFT,FinancePeriod.CUSTOM) }.map { it.title to it.key } + ("Завершённые" to "closed")
 private fun cash(value: Long?) = value?.let(::rubK) ?: "—"
 private fun distance(m: Long?) = m?.let { java.math.BigDecimal.valueOf(it,3).stripTrailingZeros().toPlainString().replace('.',',')+" км" } ?: "—"
-private fun duration(s: Long?) = s?.takeIf { it>=0 }?.let { "%d:%02d:%02d".format(Locale.ROOT,it/3600,it/60%60,it%60) } ?: "—"
+private fun duration(s: Long?) = s?.takeIf { it>=0 }?.let {
+    listOf(it/3600 to "ч", it/60%60 to "мин", it%60 to "с")
+        .filter { part -> part.first>0 }.joinToString(" ") { part -> "${part.first} ${part.second}" }.ifEmpty { "0 с" }
+} ?: "—"
+
+private const val divider = "\n\n────────────\n\n"
+
+private fun orderCount(n:Int) = "$n " + when {
+    n%100 in 11..14 -> "заказов"
+    n%10==1 -> "заказ"
+    n%10 in 2..4 -> "заказа"
+    else -> "заказов"
+}
 private fun safeTariff(value:String?) = value?.takeIf { it in listOf("Эконом","Комфорт","Комфорт+","Комфорт плюс","Бизнес","Business","Premier","Детский","Минивэн","Грузовой","Доставка","Курьер","Вместе","Межгород") } ?: "—"
 internal val Order.reportVerified get() = checked && !repaired && kotlin.math.abs(fare-held-payout)<=EPS &&
     (finalPayout==null || kotlin.math.abs(finalPayout-income)<=EPS)
 
 private fun goalBlock(sh:Shift, st:ShiftStats, now:Long):String = buildString {
-    appendLine("🎯 <b>ЦЕЛЬ · "+cash(sh.goal)+"</b>")
+    appendLine("🎯 <b>ДОСТИЖЕНИЕ ЦЕЛИ</b>\n")
     if(sh.goal<=0) { append("Цель не задана"); return@buildString }
     val percent=100.0*st.net/sh.goal
-    val bars=(percent/10).toInt().coerceIn(0,10)
-    appendLine("█".repeat(bars)+"░".repeat(10-bars)+" "+pct1(percent))
+    val bars=Math.round(percent.coerceIn(0.0,100.0)/10).toInt()
+    appendLine("${cash(st.net).removeSuffix(" ₽")} / ${cash(sh.goal)}")
+    append("▰".repeat(bars)+"▱".repeat(10-bars)+" <b>"+pct1(percent)+"</b>")
     val gap=sh.goal-st.net
-    if(gap<=0) { append("Цель выполнена · превышение "+cash(-gap)); return@buildString }
-    append("Осталось: "+cash(gap))
-    val left=sh.plannedEnd-now
+    if(gap<=0) {
+        append(divider+"🟢 <b>Цель выполнена</b>\nПревышение: "+cash(-gap))
+        return@buildString
+    }
+    append("\n\nОсталось заработать: <b>"+rub(gap)+"</b>")
+    val at=sh.end ?: now
+    val left=sh.plannedEnd-at
     if(sh.end==null && left>0) {
-        appendLine()
-        appendLine("До конца плана: "+hm(left/1000))
-        append("Необходимый темп: "+rub(Math.round(gap.toDouble()*HOUR/left))+"/ч")
-    } else append(if(sh.end==null) " · плановое время закончилось" else " · цель не выполнена")
+        append("\nОсталось времени: "+duration(left/1000))
+        append("\nНеобходимый темп: <b>"+rub(Math.round(gap.toDouble()*HOUR/left))+"/ч</b>")
+    } else append(if(sh.end==null) "\nПлановое время закончилось" else "\nСмена завершена")
+    val planLength=sh.plannedEnd-sh.start
+    if(planLength<=0) return@buildString
+    val elapsed=(at-sh.start).coerceIn(0L,planLength)
+    val planned=Math.round(sh.goal.toDouble()*elapsed/planLength)
+    val delta=st.net-planned
+    append(divider)
+    when {
+        kotlin.math.abs(delta)<50 -> append("🟢 <b>Работа по плану</b>")
+        delta<0 -> append("🟠 <b>Отставание от плана: "+rub(-delta)+"</b>\nТекущий результат ниже планового.")
+        else -> append("🟢 <b>Опережение плана: "+rub(delta)+"</b>\nТекущий результат выше планового.")
+    }
 }
 
-private fun State.shiftBlock(sh:Shift, st:ShiftStats, title:String, showHeld:Boolean):String = buildString {
-    appendLine("📊 <b>"+title+" · "+hm(st.elapsedSec)+"</b>")
-    appendLine("Выручка: "+cash(st.gross))
-    if(showHeld) appendLine("Удержания: "+cash(st.service+st.park+st.other))
-    appendLine("После удержаний: "+cash(st.income-st.extraIncome))
-    if(st.extraIncome!=0L) appendLine("Прочие доходы: "+cash(st.extraIncome))
-    appendLine("Расходы: "+cash(-st.costs)+if(!st.fuelActual && st.fuel>0) " (топливо по плану)" else "")
-    appendLine("<b>Результат: "+cash(st.net)+"</b>")
+private fun State.shiftBlock(sh:Shift, st:ShiftStats, title:String, showPayout:Boolean):String = buildString {
+    appendLine("💰 <b>"+title+"</b>\n")
+    appendLine("<b>"+cash(st.net)+"</b> после расходов\n")
     val meters=completeSum(ordersOf(sh).map { it.meters?.toLong() })
-    appendLine("Заказов: "+st.orders+" · "+distance(meters))
-    append((st.netPerHour?.let(::rub) ?: "—")+"/ч после расходов")
+    appendLine("⏱ "+duration(st.elapsedSec/60*60)+" · "+orderCount(st.orders)+" · "+distance(meters))
+    appendLine("📊 Средний темп: "+(st.netPerHour?.let(::rub) ?: "—")+"/ч\n")
+    appendLine("Выручка: "+cash(st.gross))
+    appendLine("Удержания: "+cash(st.service+st.park+st.other))
+    if(showPayout) appendLine("После удержаний: "+cash(st.income-st.extraIncome))
+    if(st.extraIncome!=0L) appendLine("Прочие доходы: "+cash(st.extraIncome))
+    append("Расходы: "+cash(st.costs)+if(!st.fuelActual && st.fuel>0) " (топливо по плану)" else "")
 }
 
-internal fun State.orderSummary(o:Order,sh:Shift,now:Long):BotPage {
+internal fun State.purchaseCoveredBy(o:Order,sh:Shift):Boolean {
+    if(!sh.bought || sh.buyCost<=0) return false
+    val paid=ordersOf(sh).sumOf { it.income }
+    return paid>=sh.buyCost && paid-o.income<sh.buyCost
+}
+
+internal fun State.orderSummary(o:Order,sh:Shift,now:Long,purchaseCovered:Boolean=false):BotPage {
     val st=stats(sh,now)
     val hold=pctOf(o.held,o.fare)?.let { String.format(Locale.ROOT,"%.2f",it).replace('.',',')+"%" } ?: "—"
+    val ordinal=ordersOf(sh).indexOfFirst { it.id==o.id }+1
     val body=buildString {
-        appendLine("✅ <b>ЗАКАЗ УЧТЁН · "+safeTariff(o.tariff)+"</b>")
-        appendLine("<b>"+(if(o.income>0) "+" else "")+cash(o.income)+"</b>")
-        appendLine("Пассажир "+cash(o.fare)+" · удержано "+hold)
-        appendLine(distance(o.meters?.toLong())+" · "+duration(o.workSeconds)+" с подачей")
-        appendLine((o.workRate?.let(::rub) ?: "—")+"/ч · "+cash(o.tripKmRate)+"/км")
-        appendLine("━━━━━━━━━━━━")
-        appendLine(shiftBlock(sh,st,"СМЕНА",false))
-        appendLine("━━━━━━━━━━━━")
-        append(goalBlock(sh,st,now))
+        appendLine("🚕 <b>"+safeTariff(o.tariff)+" · Заказ №"+ordinal+"</b>\n")
+        appendLine("<b>"+(if(o.income>0) "+" else "")+cash(o.income)+"</b>\n")
+        appendLine(cash(o.fare)+" пассажир · "+hold+" удержано")
+        appendLine(distance(o.meters?.toLong())+" · "+duration(o.workSeconds))
+        append("⚡ <b>"+(o.workRate?.let(::rub) ?: "—")+"/ч</b> · "+cash(o.tripKmRate)+"/км")
+        append(divider+shiftBlock(sh,st,"ЗАРАБОТАНО ЗА СМЕНУ",false))
+        if(purchaseCovered) append("\n\n<b>Покупка смены окупилась</b> · выплаты покрыли "+cash(sh.buyCost))
+        append(divider+goalBlock(sh,st,now))
     }
-    return BotPage(body,listOf("🧾 Подробнее" to "detail:"+o.id,"📊 Смена" to "shift:"+sh.id,"📈 Моя статистика" to "today"))
+    return BotPage(body,listOf("🧾 Детали заказа" to "detail:"+o.id,"📊 Анализ смены" to "shift:"+sh.id,"📈 Моя статистика" to "today"))
 }
 
 internal fun orderPage(o: Order, details: Boolean=false): BotPage {
@@ -91,7 +124,7 @@ internal fun orderPage(o: Order, details: Boolean=false): BotPage {
 
 internal fun State.shiftPage(sh:Shift, now:Long, title:String="Смена"):BotPage {
     val s=stats(sh,now)
-    return BotPage(shiftBlock(sh,s,title,true)+"\n━━━━━━━━━━━━\n"+goalBlock(sh,s,now),menu)
+    return BotPage(shiftBlock(sh,s,title,true)+divider+goalBlock(sh,s,now),menu)
 }
 
 internal fun State.botPage(action:String, now:Long):BotPage? {
