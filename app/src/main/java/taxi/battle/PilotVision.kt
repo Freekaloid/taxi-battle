@@ -91,6 +91,32 @@ internal class RussianLabels : AutoCloseable {
         }
     }
 
+    fun lines(frame: Bitmap): List<OcrLine> {
+        val api = checkNotNull(engine)
+        try {
+            api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
+            api.setImage(frame)
+            api.getUTF8Text()
+            val iter = api.resultIterator ?: return emptyList()
+            try {
+                iter.begin()
+                val level = TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE
+                return buildList {
+                    do {
+                        val text = iter.getUTF8Text(level)?.trim().orEmpty()
+                        if (text.isNotEmpty()) {
+                            val r = iter.getBoundingRect(level)
+                            add(OcrLine(text,r.left,r.top,r.right,r.bottom))
+                        }
+                    } while (iter.next(level))
+                }
+            } finally { iter.delete() }
+        } finally {
+            api.clear()
+            api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SINGLE_LINE
+        }
+    }
+
     override fun close() { engine?.recycle(); engine = null }
 }
 

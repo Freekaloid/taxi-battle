@@ -125,7 +125,7 @@ internal class RouteCard {
         } }
         report["Длительность поездки, с"]=duration?.toString()
         val review=RouteReview(report,number!=null && header!=null && details?.tariff!=null && details.meters!=null && cost!=null && total!=null,
-            checked,timeline!=null && duration!=null && (timeline.done-timeline.picked+86400)%86400==duration,
+            checked,timeline!=null && duration!=null && abs((timeline.done-timeline.picked+86400)%86400-duration)<=1,
             atEnd && opened.containsAll(observedBlocks) && opened.containsAll(listOf("Оплата от пассажира","Комиссия и услуги сервиса","Длительность поездки")))
         return assessment.copy(review=review)
     }

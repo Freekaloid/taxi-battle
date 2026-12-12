@@ -368,7 +368,16 @@ class AutoService : AccessibilityService() {
         prepare()
         trace?.add(event(TraceCode.CONTEXT_RECHECK))
         val start = entryScreen()
-        if (start == PilotScreen.PROFILE) openHistory(arrived(PilotScreen.PROFILE))
+        if (start == PilotScreen.PROFILE) {
+            var profile = route()
+            repeat(8) {
+                if (profile.screen != PilotScreen.PROFILE && profile.screen != PilotScreen.HISTORY) {
+                    delay(150)
+                    profile = route()
+                }
+            }
+            openHistory(profile)
+        }
         val selectedDay = if (start == PilotScreen.CARD) null else {
             targetType = Target.COMPLETED
             val row = arrived(PilotScreen.HISTORY).completed ?: halt(PilotStop.ORDER_MISSING)
@@ -420,6 +429,40 @@ class AutoService : AccessibilityService() {
         var scrolls = 0
         var previousContent: List<Pair<String, Bounds>>? = null
         while (true) {
+            if (view.screen == PilotScreen.HISTORY) return
+            if (view.screen != PilotScreen.PROFILE || view.profilePanel == null) {
+                val frame = russianFrame()
+                if (frame.completed() != null && frame.label("История заказов") != null) return
+                val settled = route()
+                if (settled.screen == PilotScreen.PROFILE || settled.screen == PilotScreen.HISTORY) {
+                    view = settled
+                    continue
+                }
+                val history = frame.label("История заказов")
+                val profileEvidence = frame.lines.any { line ->
+                    listOf("Водитель такси","Рейтинг","Мои сервисы","Достижения","Приоритет","Уровень","История заказов")
+                        .any { sameCaption(line.text,it) }
+                }
+                if (!profileEvidence) halt(PilotStop.PROFILE_CHANGED)
+                if (history != null) {
+                    val current = russianFrame().label("История заказов") ?: halt(PilotStop.HISTORY_MISSING)
+                    if (current.bounds()!=history.bounds()) halt(PilotStop.MOVED)
+                    tapRow(current)
+                    return
+                }
+                if (scrolls >= 6) halt(PilotStop.HISTORY_MISSING)
+                val top = frame.h / 4
+                val bottom = frame.h * 3 / 4
+                val x = frame.w / 3
+                clearPath(x,top,bottom)
+                val path = Path().apply { moveTo(x.toFloat(),bottom.toFloat()); lineTo(x.toFloat(),top.toFloat()) }
+                if (!gesture(path,380)) halt(PilotStop.MOVED)
+                trace?.add(event(TraceCode.ROUTE_SCROLL).copy(bounds=Bounds(x,top,x+1,bottom)))
+                scrolls++
+                delay(400)
+                view = route()
+                continue
+            }
             val history = view.historyTarget()
             targetType = Target.HISTORY
             if (history != null) {
@@ -536,6 +579,20 @@ class AutoService : AccessibilityService() {
         trace?.add(event(TraceCode.ROUTE_SCROLL).copy(bounds=panel.box))
     }
 
+    private suspend fun russianFrame(): PilotFrame {
+        checkContext()
+        val image = screenshot(Capture()) ?: halt(PilotStop.READ)
+        try {
+            val lines = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                russian.prepare(this@AutoService)
+                russian.lines(image)
+            }
+            checkContext()
+            if (lines.any { PilotFrame.dangerous(it.text) }) halt(PilotStop.WORK)
+            return PilotFrame(lines,image.width,image.height)
+        } finally { image.recycle() }
+    }
+
     private suspend fun ocrTarget(label: String, area: Bounds): OcrLine? {
         // Only use visible text regions when a labelled node is missing.
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { russian.prepare(this@AutoService) }
@@ -566,6 +623,7 @@ class AutoService : AccessibilityService() {
     private suspend fun readSheet(): Boolean {
         val data=RouteCard()
         val opened=mutableSetOf<String>()
+        var staleSelections=0
         var pages=0
         while(true) {
             phase=Phase.CARD
@@ -578,9 +636,16 @@ class AutoService : AccessibilityService() {
             val block=v.items.firstOrNull { it.inside(panel) && it.clickable && it.title in RouteView.sections && it.title !in opened }
             if(block!=null) {
                 targetType=Target.DETAIL
-                clickRoute(block)
+                try {
+                    clickRoute(block)
+                } catch (e: Halt) {
+                    if (e.causeCode != PilotStop.MOVED || !block.clickable || ++staleSelections > 3) throw e
+                    delay(300)
+                    continue
+                }
+                staleSelections = 0
                 opened+=block.title
-                delay(240)
+                delay(550)
                 continue
             }
             if(++pages>24) halt(PilotStop.LIMIT)
