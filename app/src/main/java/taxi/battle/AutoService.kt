@@ -137,10 +137,6 @@ class AutoService : AccessibilityService() {
         trace?.add(event(TraceCode.ACCESSIBILITY).copy(source = source,
             ownOverlay = overlayMatch(e.windowId, buttonWindowId),
             eventType = e.eventType, eventUptime = e.eventTime, revision = revision, duringOcr = duringOcr))
-        if (e.packageName?.toString() == YP && e.text.any { PilotFrame.dangerous(it.toString()) }) {
-            stop(PilotStop.WORK)
-            return
-        }
         if (activeWindow()?.id != windowId) stop(PilotStop.WINDOW)
     }
 
@@ -363,120 +359,23 @@ class AutoService : AccessibilityService() {
         val started = now()
         trace?.add(event(TraceCode.PREPARE_START))
         label(ButtonState.PREPARING)
-        val warmStart = now()
-        trace?.add(event(TraceCode.OCR_WARMUP_START))
-        val ok = try {
-            val reader = recognizer
-            trace?.add(event(TraceCode.OCR_CLIENT_READY).copy(durationMs = now() - warmStart))
-            val image = Bitmap.createBitmap(256, 96, Bitmap.Config.ARGB_8888)
-            image.eraseColor(android.graphics.Color.WHITE)
-            android.graphics.Canvas(image).drawText("TEST", 16f, 64f,
-                android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { textSize = 42f })
-            // ML Kit may finish after cancellation. Release its input in the task callback.
-            suspendCancellableCoroutine<Boolean> { c ->
-                try {
-                    reader.process(InputImage.fromBitmap(image, 0)).addOnCompleteListener { task ->
-                        image.recycle()
-                        if (c.isActive) c.resume(task.isSuccessful)
-                    }
-                } catch (e: Exception) {
-                    image.recycle()
-                    throw e
-                }
-            }
-        } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-        catch (_: Exception) { false }
-        trace?.add(event(TraceCode.OCR_WARMUP_END).copy(durationMs = now() - warmStart))
-        if (!ok) halt(PilotStop.OCR_INIT)
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { russian.prepare(this@AutoService) }
         checkContext()
         label(ButtonState.COLLECTING)
-        val view = button ?: halt(PilotStop.SERVICE)
-        suspendCancellableCoroutine<Unit> { c ->
-            val listener = object : android.view.ViewTreeObserver.OnPreDrawListener {
-                override fun onPreDraw(): Boolean {
-                    view.viewTreeObserver.removeOnPreDrawListener(this)
-                    if (c.isActive) c.resume(Unit)
-                    return true
-                }
-            }
-            view.viewTreeObserver.addOnPreDrawListener(listener)
-            c.invokeOnCancellation {
-                view.post { if (view.viewTreeObserver.isAlive) view.viewTreeObserver.removeOnPreDrawListener(listener) }
-            }
-            view.invalidate()
-        }
-        var previous = bounds(view)
-        lastOverlayActivity = now()
-        do {
-            delay(40)
-            checkContext()
-            val current = bounds(view)
-            if (current != previous) lastOverlayActivity = now()
-            previous = current
-        } while (now() - lastOverlayActivity < 400 || view.isLayoutRequested)
-        trace?.add(event(TraceCode.OVERLAY_STABLE).copy(bounds = previous, buttonState = buttonState))
         trace?.add(event(TraceCode.PREPARE_END).copy(durationMs = now() - started))
     }
 
     private suspend fun pilot() {
-        preparedFrame(checkContext = ::checkContext, prepare = ::prepare) {
-            trace?.add(event(TraceCode.CONTEXT_RECHECK))
-            val home = route()
-            if(home.screen != PilotScreen.HOME) halt(PilotStop.HOME_UNCONFIRMED)
-            clickRoute(home.profile ?: halt(PilotStop.SCREEN))
+        prepare()
+        trace?.add(event(TraceCode.CONTEXT_RECHECK))
+        val start = entryScreen()
+        if (start == PilotScreen.PROFILE) openHistory(arrived(PilotScreen.PROFILE))
+        val selectedDay = if (start == PilotScreen.CARD) null else {
+            targetType = Target.COMPLETED
+            val row = arrived(PilotScreen.HISTORY).completed ?: halt(PilotStop.ORDER_MISSING)
+            val date = historyDay(row.parts,System.currentTimeMillis())
+            clickRoute(row)
+            date
         }
-        var view = arrived(PilotScreen.PROFILE)
-        var refreshed = 0
-        var scrolls = 0
-        var previousContent: List<Pair<String, Bounds>>? = null
-        while (true) {
-            val history = view.historyTarget()
-            targetType = Target.HISTORY
-            if (history != null) {
-                clickRoute(history)
-                break
-            }
-            val panel = requireNotNull(view.profilePanel)
-            val content = view.profileContent(panel)
-            val stop = view.profileScrollStop(panel, scrolls, content == previousContent)
-            val fallback = ocrTarget("История заказов", view)
-            val fresh = route()
-            val native = fresh.historyTarget()
-            if (native != null) {
-                clickRoute(native)
-                break
-            }
-            if (fresh.profilePanel != panel || fresh.profileContent(panel) != content) {
-                if (++refreshed > 2) halt(PilotStop.PROFILE_CHANGED)
-                view = fresh
-                continue
-            }
-            refreshed = 0
-            if (fallback != null) {
-                tapRow(fallback)
-                break
-            }
-            if (stop != null) halt(stop)
-            previousContent = content
-            scrollPanel(panel, fresh)
-            scrolls++
-            delay(350)
-            view = route()
-            if (view.historyTarget() == null && view.profilePanel?.let { view.profileContent(it) } == content) {
-                delay(250)
-                view = route()
-            }
-        }
-        arrived(PilotScreen.HISTORY)
-        targetType=Target.COMPLETED
-        // The list can still be laying out after the screen transition. Re-resolve the order before dispatch.
-        val first=route(PilotScreen.HISTORY).completed ?: halt(PilotStop.SCREEN)
-        delay(150)
-        val current=route(PilotScreen.HISTORY).completed ?: halt(PilotStop.SCREEN)
-        if(current.caption!=first.caption) halt(PilotStop.MOVED)
-        val selectedDay = historyDay(current.parts,System.currentTimeMillis())
-        clickRoute(current)
         val card = arrived(PilotScreen.CARD, allowOcrCard=true)
         val complete = if(card.screen == PilotScreen.CARD) readSheet() else { scanOcrCard(look()); false }
         val assessed = preview.value?.copy(historyDate = selectedDay)
@@ -490,6 +389,74 @@ class AutoService : AccessibilityService() {
         committed = outcome == PilotStop.SAVED
         returnHome()
         if(outcome != PilotStop.DONE) halt(outcome)
+    }
+
+    private suspend fun entryScreen(): PilotScreen {
+        repeat(3) { attempt ->
+            val view = route()
+            when {
+                view.confirmedCompletedCard -> return PilotScreen.CARD
+                view.screen == PilotScreen.HISTORY -> return PilotScreen.HISTORY
+                view.screen == PilotScreen.PROFILE -> return PilotScreen.PROFILE
+                view.screen == PilotScreen.CARD -> halt(PilotStop.ORDER_MISSING)
+                view.profile != null -> {
+                    clickRoute(requireNotNull(view.profile))
+                    return PilotScreen.PROFILE
+                }
+            }
+            val label = ocrTarget("Профиль",Bounds((view.w*.65).toInt(),(view.h*.75).toInt(),view.w,view.h))
+            if (label != null) {
+                tapRow(label)
+                return PilotScreen.PROFILE
+            }
+            if (attempt < 2) delay(350)
+        }
+        halt(PilotStop.HOME_UNCONFIRMED)
+    }
+
+    private suspend fun openHistory(initial: RouteView) {
+        var view = initial
+        var refreshed = 0
+        var scrolls = 0
+        var previousContent: List<Pair<String, Bounds>>? = null
+        while (true) {
+            val history = view.historyTarget()
+            targetType = Target.HISTORY
+            if (history != null) {
+                clickRoute(history)
+                break
+            }
+            val panel = requireNotNull(view.profilePanel)
+            val content = view.profileContent(panel)
+            val stop = view.profileScrollStop(panel, scrolls, content == previousContent)
+            val fallback = ocrTarget("История заказов", panel.box)
+            val fresh = route()
+            val native = fresh.historyTarget()
+            if (native != null) {
+                clickRoute(native)
+                break
+            }
+            if (fresh.profilePanel?.box != panel.box || fresh.profilePanel?.path != panel.path) {
+                if (++refreshed > 2) halt(PilotStop.PROFILE_CHANGED)
+                view = fresh
+                continue
+            }
+            refreshed = 0
+            if (fallback != null) {
+                tapRow(fallback)
+                break
+            }
+            if (stop != null) halt(stop)
+            previousContent = content
+            scrollPanel(requireNotNull(fresh.profilePanel), fresh)
+            scrolls++
+            delay(350)
+            view = route()
+            if (view.historyTarget() == null && view.profilePanel?.let { view.profileContent(it) } == content) {
+                delay(250)
+                view = route()
+            }
+        }
     }
 
     private fun route(screen: PilotScreen? = null): RouteView {
@@ -511,15 +478,16 @@ class AutoService : AccessibilityService() {
             }
         }
         if(allowOcrCard) {
-            look().requireScreen(screen)
+            look().requireScreen(screen,checkGlobalDanger=false)
             return route()
         }
-        halt(PilotStop.SCREEN)
+        halt(when(screen) { PilotScreen.HOME -> PilotStop.HOME_UNCONFIRMED; PilotScreen.PROFILE -> PilotStop.PROFILE_CHANGED; PilotScreen.HISTORY -> PilotStop.ORDER_MISSING; PilotScreen.CARD -> PilotStop.READ })
     }
 
     private fun clearPath(x:Int, top:Int, bottom:Int) {
         checkContext()
         val app=activeWindow() ?: halt(PilotStop.WINDOW)
+        if(route().blocksPath(x,top,bottom)) halt(PilotStop.WORK)
         val r=Rect(x,top,x+1,bottom+1)
         if(windows.any { it.layer>app.layer && Rect.intersects(r,Rect().also(it::getBoundsInScreen)) }) halt(PilotStop.WINDOW)
     }
@@ -550,6 +518,7 @@ class AutoService : AccessibilityService() {
 
     private suspend fun scrollPanel(panel: RouteItem, view: RouteView, forceSwipe: Boolean=false) {
         targetType=Target.SCROLL
+        clearPath((panel.box.left+panel.box.right)/2,panel.cy,panel.cy)
         if(!forceSwipe && (view.screen==PilotScreen.PROFILE || panel.box.top<view.h*.45) && panel.forward && nativeAction(rootInActiveWindow,windowId,panel,android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
             trace?.add(event(TraceCode.ROUTE_SCROLL).copy(bounds=panel.box))
             return
@@ -567,23 +536,28 @@ class AutoService : AccessibilityService() {
         trace?.add(event(TraceCode.ROUTE_SCROLL).copy(bounds=panel.box))
     }
 
-    private suspend fun ocrTarget(label: String, view: RouteView): OcrLine? {
+    private suspend fun ocrTarget(label: String, area: Bounds): OcrLine? {
         // Only use visible text regions when a labelled node is missing.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { russian.prepare(this@AutoService) }
         val started=now()
         val capture=Capture()
         val bitmap=screenshot(capture) ?: halt(PilotStop.READ)
         try {
-            val candidates=ocr(bitmap)
-            if(candidates.any { PilotFrame.dangerous(it.text) }) halt(PilotStop.WORK)
-            val area=view.profilePanel?.box ?: return null
+            val right=minOf(area.right,bitmap.width)
+            val bottom=minOf(area.bottom,bitmap.height)
+            if(area.left<0 || area.top<0 || right<=area.left || bottom<=area.top) return null
+            val region=Bitmap.createBitmap(bitmap,area.left,area.top,right-area.left,bottom-area.top)
+            val candidates=try { ocr(region).map { OcrLine(it.text,it.left+area.left,it.top+area.top,it.right+area.left,it.bottom+area.top) } }
+                finally { if(region!==bitmap) region.recycle() }
             val result=kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
                 candidates.filter { area.contains(it.bounds()) && (sameCaption(it.text,label) ||
                     sameCaption(russian.read(bitmap,it.bounds()),label)) }.let { matches ->
                         if (matches.size > 1) halt(PilotStop.HISTORY_AMBIGUOUS)
-                        matches.singleOrNull()
+                        matches.singleOrNull() ?: if (label == "Профиль") russian.locateProfile(bitmap,Bounds(area.left,area.top,right,bottom)) else null
                     }
             }
             checkContext()
+            if(result!=null && candidates.any { PilotFrame.dangerous(it.text) && result.cx in it.left..it.right && result.cy in it.top..it.bottom }) halt(PilotStop.WORK)
             if(result!=null && now()-started>2000) halt(PilotStop.MOVED)
             return result
         } finally { bitmap.recycle() }
@@ -737,7 +711,7 @@ class AutoService : AccessibilityService() {
                     if (opened.size >= 12) halt(PilotStop.LIMIT)
                     val key = rowKey(row, left)
                     opened += key
-                    frame = act(frame, PilotScreen.CARD, PilotScreen.CARD, Target.DETAIL, matches = { f ->
+                    frame = act(PilotScreen.CARD, PilotScreen.CARD, Target.DETAIL, matches = { f ->
                         collapsedRows(f.left, f.w, f.h).count { rowKey(it, f.left) == key }
                     }) { f ->
                         collapsedRows(f.left, f.w, f.h).singleOrNull { rowKey(it, f.left) == key }
@@ -759,7 +733,7 @@ class AutoService : AccessibilityService() {
                 pastMeters = true
             }
             if (++scrolls > 8) halt(PilotStop.LIMIT)
-            frame = act(frame, PilotScreen.CARD, PilotScreen.CARD, Target.SCROLL, scroll = true) { it.cardAnchor() }
+            frame = act(PilotScreen.CARD, PilotScreen.CARD, Target.SCROLL, scroll = true) { it.cardAnchor() }
         }
         checkContext()
         // OCR-only fallback supplies a partial preview. Only verified native details can be committed.
@@ -803,7 +777,6 @@ class AutoService : AccessibilityService() {
             val recognized = try { ocr(b) } finally { ocrMs = now() - ocrStart; duringOcr = false }
             val lines = recognized.filter { own?.contains(it.cx, it.cy) != true }
             checkContext()
-            if (lines.any { PilotFrame.dangerous(it.text) }) halt(PilotStop.WORK)
             checkContext()
             val end = now()
             lineCount = lines.size
@@ -856,7 +829,7 @@ class AutoService : AccessibilityService() {
             .addOnFailureListener { c.resume(emptyList()) }
     }
 
-    private suspend fun act(before: PilotFrame, from: PilotScreen, to: PilotScreen,
+    private suspend fun act(from: PilotScreen, to: PilotScreen,
                             type: Target, matches: (PilotFrame) -> Int = { 0 },
                             scroll: Boolean = false, target: (PilotFrame) -> OcrLine?): PilotFrame {
         targetType = type
@@ -864,10 +837,8 @@ class AutoService : AccessibilityService() {
         phase = Phase.VERIFY_FRAME
         val fresh = look()
         phase = Phase.COMPARE
-        val row = before.verifiedTarget(fresh, from, matches, { diff ->
-            trace?.add(event(diff.code).copy(side = diff.side, observed = diff.observed, bounds = diff.bounds, delta = diff.delta,
-                countBefore = before.lines.size, countAfter = fresh.lines.size))
-        }, target)
+        val row = target(fresh) ?: halt(PilotStop.READ)
+        if(matches(fresh)>1) halt(PilotStop.READ)
         val x = row.cx.toFloat()
         val y = row.cy.toFloat()
         val end = if (scroll) y - fresh.h * 0.18f else y
@@ -876,6 +847,8 @@ class AutoService : AccessibilityService() {
         val active = activeWindow() ?: halt(PilotStop.WINDOW)
         if (windows.any { w -> w.layer > active.layer &&
                 Rect.intersects(corridor, Rect().also(w::getBoundsInScreen)) }) halt(PilotStop.WINDOW)
+        if(fresh.lines.any { PilotFrame.dangerous(it.text) && row.cx in it.left..it.right && it.top<=row.cy && it.bottom>=end }) halt(PilotStop.WORK)
+        clearPath(row.cx,end.toInt(),row.cy)
         val path = Path().apply { moveTo(x, y); if (scroll) lineTo(x, end) }
         checkContext()
         phase = Phase.DISPATCH
@@ -884,9 +857,7 @@ class AutoService : AccessibilityService() {
         expected = to
         delay(400)
         val after = look()
-        after.observeScreen(to, FrameSide.AFTER) { diff ->
-            trace?.add(event(diff.code).copy(side = diff.side, observed = diff.observed))
-        }
+        after.requireScreen(to,checkGlobalDanger=false)
         if (after == fresh) halt(PilotStop.STALLED)
         return after
     }

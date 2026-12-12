@@ -13,8 +13,14 @@ internal data class RouteItem(val path: List<Int>, val box: Bounds, val caption:
 }
 
 internal class RouteView(val items: List<RouteItem>, val w: Int, val h: Int) {
+    // Only controls covering the point or swipe corridor can intercept this action.
+    fun blocksPath(x:Int, top:Int, bottom:Int) = items.any { item ->
+        val b=item.box
+        x >= b.left && x < b.right && top < b.bottom && bottom >= b.top &&
+            (PilotFrame.dangerous(item.caption) || item.parts.any { it in statusControls })
+    }
     fun unique(label: String) = items.filter { sameCaption(it.caption,label) }.singleOrNull()
-    val profile get() = unique("Профиль")?.takeIf { it.box.left >= w*.65 && it.cy > h*.75 }
+    val profile get() = items.filter { row -> row.parts.any { sameCaption(it,"Профиль") } && row.cy > h*.75 }.singleOrNull()
     val orders get() = unique("Заказы")?.takeIf { it.box.left < w*.25 && it.cy > h*.75 }
     val profilePanel get() = items.filter { it.scrollable && it.box.right-it.box.left > w*.7 && it.box.bottom-it.box.top > h*.4 }.singleOrNull()
     fun historyTarget(): RouteItem? {
@@ -37,6 +43,9 @@ internal class RouteView(val items: List<RouteItem>, val w: Int, val h: Int) {
         row.parts.count { it.equals("Завершён",true) || it.equals("Завершен",true) } == 1 &&
             row.parts.none { it.contains("отмен",true) || it.contains("активн",true) }
     }.sortedBy { it.box.top }.let { rows -> rows.firstOrNull()?.takeIf { first -> rows.count { it.box.top==first.box.top }==1 } }
+    val confirmedCompletedCard get() = screen == PilotScreen.CARD && cardPanel?.let { panel ->
+        items.any { it.inside(panel) && it.parts.any { part -> part.equals("Завершён",true) || part.equals("Завершен",true) } }
+    } == true
     val screen: PilotScreen? get() = when {
         profile!=null && orders!=null -> if (profilePanel!=null) PilotScreen.PROFILE else PilotScreen.HOME
         completed!=null && profilePanel!=null -> PilotScreen.HISTORY
@@ -44,6 +53,7 @@ internal class RouteView(val items: List<RouteItem>, val w: Int, val h: Int) {
         else -> null
     }
     companion object {
+        private val statusControls=setOf("Выйти на линию","Уйти с линии","Выйти с линии")
         private val CLOCK = Regex("""\b\d{1,2}:\d{2}\b""")
         val sections = listOf("Оплата от пассажира","Комиссия и услуги сервиса","Комиссия парка","Другие удержания","Чаевые","Итого","Длительность поездки")
         val cardSigns = sections + listOf("Завершен","Завершён","Ваш доход","Расчёт стоимости","Детали заказа","Тариф","Пробег","Номер заказа","Создан","Выполнено","Способ оплаты","Ожидаемое время подачи","На месте","В пути","Выехал","Удержание налогов","Оплата картой","Цена","Заказ","Комиссии сервиса","Дополнительные услуги")
@@ -63,7 +73,6 @@ internal fun readRoute(root: AccessibilityNodeInfo?, window: Int): RouteView {
             if(n.isVisibleToUser) {
                 val text=n.text?.toString().orEmpty()
                 val desc=n.contentDescription?.toString().orEmpty()
-                if(PilotFrame.dangerous(text) || PilotFrame.dangerous(desc)) halt(PilotStop.WORK)
                 val rect=Rect().also(n::getBoundsInScreen)
                 if(n.isEnabled && rect.intersect(screen)) {
                     val caption=listOf(text,desc).filter(String::isNotBlank).distinct().joinToString("\n").trim()

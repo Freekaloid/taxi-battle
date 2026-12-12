@@ -4,8 +4,9 @@ internal enum class PilotStop(val reason: String) {
     PREPARE_TIMEOUT("Истекло время подготовки"), OCR_INIT("Не удалось подготовить OCR"),
     API("Требуется Android 11 или новее"), SERVICE("Служба недоступна"),
     SHIFT("Требуется активная смена учёта"), WINDOW("Изменилось активное окно"),
-    WORK("Обнаружены признаки работы на линии"), SCREEN("Экран или элемент не подтверждён"),
-    HOME_UNCONFIRMED("Главный экран не подтверждён"), TREE_LIMIT("Превышен предел дерева экрана"),
+    WORK("Цель перекрыта элементом управления заказом"), SCREEN("Экран или элемент не подтверждён"),
+    HOME_UNCONFIRMED("Не найден профиль"), TREE_LIMIT("Превышен предел дерева экрана"),
+    ORDER_MISSING("Не удалось открыть завершённый заказ"),
     CLICK_REFUSED("Android отклонил нажатие"),
     HISTORY_MISSING("Пункт истории заказов отсутствует"), HISTORY_AMBIGUOUS("Пункт истории заказов неоднозначен"),
     PROFILE_STALLED("Прокрутка профиля не изменила содержимое"), PROFILE_CHANGED("Экран профиля изменился"),
@@ -51,8 +52,8 @@ internal data class PilotFrame(val lines: List<OcrLine>, val w: Int, val h: Int,
     fun label(value: String) = lines.singleOrNull { it.norm == norm(value) }
     fun completed() = lines.filter { it.cx > w / 2 && it.cy > h * .15 && it.norm == norm("Завершён") }.minByOrNull { it.cy }
     fun cardAnchor() = left.lastOrNull { it.norm in cardLabels }
-    fun requireScreen(screen: PilotScreen) {
-        if (lines.any { dangerous(it.text) } || (original !== lines && original.any { dangerous(it.text) })) halt(PilotStop.WORK)
+    fun requireScreen(screen: PilotScreen, checkGlobalDanger:Boolean=true) {
+        if (checkGlobalDanger && (lines.any { dangerous(it.text) } || (original !== lines && original.any { dangerous(it.text) }))) halt(PilotStop.WORK)
         if (elements.any { it.blocksGesture }) halt(PilotStop.SCREEN)
         val ok = when (screen) {
             PilotScreen.HOME -> navBar(lines,w,h)?.lastOrNull()?.norm == norm("Профиль")

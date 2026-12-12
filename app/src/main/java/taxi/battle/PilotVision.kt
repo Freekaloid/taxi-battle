@@ -51,6 +51,46 @@ internal class RussianLabels : AutoCloseable {
         } finally { padded.recycle() }
     }
 
+    // Locate the word itself even when the first OCR engine supplied no text boxes.
+    fun locateProfile(frame: Bitmap, area: Bounds): OcrLine? {
+        val width = area.right - area.left
+        val height = area.bottom - area.top
+        val pixels = IntArray(width * height)
+        frame.getPixels(pixels,0,width,area.left,area.top,width,height)
+        for (i in pixels.indices) {
+            val value = Color.red(pixels[i])
+            val level = 255 - (value * 4).coerceAtMost(255)
+            pixels[i] = Color.rgb(level,level,level)
+        }
+        val mono = Bitmap.createBitmap(pixels,width,height,Bitmap.Config.ARGB_8888)
+        val scaled = Bitmap.createScaledBitmap(mono,width*2,height*2,true)
+        val api = checkNotNull(engine)
+        try {
+            api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT
+            api.setImage(scaled)
+            api.getUTF8Text()
+            val iter = api.resultIterator ?: return null
+            try {
+                iter.begin()
+                val matches = mutableListOf<OcrLine>()
+                val word = TessBaseAPI.PageIteratorLevel.RIL_WORD
+                do {
+                    if (sameCaption(iter.getUTF8Text(word).orEmpty(),"Профиль")) {
+                        val r = iter.getBoundingRect(word)
+                        matches += OcrLine("Профиль",area.left+r.left/2,area.top+r.top/2,
+                            area.left+(r.right+1)/2,area.top+(r.bottom+1)/2)
+                    }
+                } while (iter.next(word))
+                return matches.singleOrNull()
+            } finally { iter.delete() }
+        } finally {
+            api.clear()
+            api.pageSegMode = TessBaseAPI.PageSegMode.PSM_SINGLE_LINE
+            scaled.recycle()
+            mono.recycle()
+        }
+    }
+
     override fun close() { engine?.recycle(); engine = null }
 }
 

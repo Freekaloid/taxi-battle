@@ -25,6 +25,13 @@ class RouteTest {
         val done=row(2,"10:05\nЗавершён")
         assertNull(RouteView(listOf(page,done,done.copy(path=listOf(0,3))),2000,1200).completed)
     }
+    @Test fun dangerOnlyBlocksItsOwnRegion() {
+        val accept=row(1,"Принять заказ").copy(box=Bounds(100,300,500,450))
+        val view=RouteView(listOf(accept),2000,1200)
+        assertFalse(view.blocksPath(1800,1020,1020))
+        assertTrue(view.blocksPath(300,400,400))
+        assertTrue(view.blocksPath(300,180,600))
+    }
     @Test fun ordinaryDriverStatusDoesNotStop() {
         assertFalse(PilotFrame.dangerous("Вы на линии"))
         assertTrue(PilotFrame.dangerous("Новый заказ"))
