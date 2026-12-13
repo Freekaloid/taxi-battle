@@ -54,6 +54,8 @@ class AutoService : AccessibilityService() {
         internal val lastResult = MutableStateFlow<PilotStop?>(null)
         val running = MutableStateFlow(false)
         const val YP = "ru.yandex.taximeter"
+        /** Насколько пикселей может разойтись центр строки между двумя чтениями экрана, чтобы считаться неподвижной. Подбирается на устройстве. */
+        private const val STILL = 12
     }
 
     private val scope = MainScope()
@@ -449,10 +451,18 @@ class AutoService : AccessibilityService() {
                 // требуется только до первого жеста; дальше ограничивают шесть прокруток и проверки окна.
                 if (scrolls == 0 && !profileEvidence) halt(PilotStop.PROFILE_CHANGED)
                 if (history != null) {
-                    val current = russianFrame().label("История заказов") ?: halt(PilotStop.HISTORY_MISSING)
-                    if (current.bounds()!=history.bounds()) halt(PilotStop.MOVED)
-                    tapRow(current)
-                    return
+                    // Два чтения подряд должны показать строку на одном месте. Точного совпадения рамок не требуем:
+                    // распознавание даёт разброс в несколько пикселей, а список после свайпа ещё докатывается.
+                    var seen: OcrLine = history
+                    repeat(3) {
+                        val current = russianFrame().label("История заказов") ?: halt(PilotStop.HISTORY_MISSING)
+                        if (kotlin.math.abs(current.cx-seen.cx) <= STILL && kotlin.math.abs(current.cy-seen.cy) <= STILL) {
+                            tapRow(current)
+                            return
+                        }
+                        seen = current
+                    }
+                    halt(PilotStop.MOVED)
                 }
                 if (scrolls >= 6) halt(PilotStop.HISTORY_MISSING)
                 val top = frame.h / 4
