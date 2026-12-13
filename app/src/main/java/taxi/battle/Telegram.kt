@@ -24,7 +24,15 @@ internal fun BotPage.markup(): JSONObject {
     }
     return JSONObject().put("inline_keyboard",rows)
 }
-internal fun BotPage.message() = JSONObject().put("text",text).put("reply_markup",markup().toString())
+internal fun BotPage.message() = JSONObject().put("text",text).put("reply_markup",markup().toString()).also { msg ->
+    picture?.let { msg.put("picture",it.snapshot()).put("caption",caption) }
+}
+internal fun BotPage.withOrigin(id:Long?):BotPage {
+    if(id==null)return this
+    val back="order:$id"
+    val links=buttons.map { (label,action)->label to (if(action==back) action else "$action|$id") }
+    return copy(buttons=if(buttons.any { it.second==back || it.second=="detail:$id" }) links else links+("← К заказу" to back))
+}
 
 internal fun sendNext(store:OrderStore,deliver:(JSONObject)->Unit):Boolean {
     val (id,message)=store.peek() ?: return false
@@ -50,20 +58,18 @@ internal fun pairingOwner(msg:JSONObject,challenge:String,existingOwner:String?)
     return id.takeIf { existingOwner==null || existingOwner==id }
 }
 
-internal fun callbackPage(query:JSONObject,owner:String,state:State,now:Long,post:(String,Map<String,String>)->Unit) {
-    val message=query.optJSONObject("message") ?: return
-    if(!privateOwner(message,owner) || query.optJSONObject("from")?.optString("id")!=owner) return
-    val page=state.botPage(query.optString("data"),now) ?: return
-    val params=mapOf("chat_id" to owner,"message_id" to message.getLong("message_id").toString(),
-        "text" to page.text,"parse_mode" to "HTML","reply_markup" to page.markup().toString())
-    if(!postEdit(params,post)) {
-        // The owner deleted the original message or Telegram no longer permits editing it.
-        deliverPage(page.message(),owner,post)
-    }
-    post("answerCallbackQuery",mapOf("callback_query_id" to query.getString("id")))
+internal fun callbackPage(query:JSONObject,owner:String,state:State,now:Long,
+    display:(BotPage,Long,Boolean)->Unit,answer:(String)->Unit) {
+    val msg=query.optJSONObject("message") ?: return
+    if(!privateOwner(msg,owner) || query.optJSONObject("from")?.optString("id")!=owner)return
+    val data=query.optString("data")
+    val page=state.botPage(data.substringBefore('|'),now) ?: return
+    answer(query.getString("id"))
+    val origin=data.substringAfter('|',"").toLongOrNull() ?: data.takeIf { it.startsWith("detail:") || it.startsWith("order:") }?.substringAfter(':')?.toLongOrNull()
+    display(page.withOrigin(origin),msg.getLong("message_id"),msg.has("photo"))
 }
-
 private class UneditableMessage:Exception()
+private class RejectedPhoto:Exception()
 private fun postEdit(params:Map<String,String>,post:(String,Map<String,String>)->Unit):Boolean = try {
     post("editMessageText",params)
     true
@@ -137,13 +143,47 @@ object Telegram {
                         else upload(m.getString("name"),file.readBytes())
                         file.delete()
                     }
-                } else deliverPage(m,chat,::post)
+                } else deliverReport(m)
             }
             if(!delivered) return
             status.value = ""
         }
     }
 
+    private val graphics get() = prefs(app).getBoolean("graphics",true)
+
+    private fun deliverReport(m:JSONObject,id:Long?=null,wasPhoto:Boolean=false) {
+        val picture=m.optJSONObject("picture")
+        val markup=m.optString("reply_markup")
+        val bytes=if(graphics && picture!=null) runCatching { ReportArt.png(picture.reportCard()) }.getOrNull() else null
+        if(bytes!=null) {
+            val caption=m.optString("caption")
+            try {
+                if(id!=null) {
+                    val media=JSONObject().put("type","photo").put("media","attach://photo").put("caption",caption)
+                    upload("report.png",bytes,"editMessageMedia","photo",extra=mapOf("message_id" to id.toString(),"media" to media.toString(),"reply_markup" to markup))
+                } else upload("report.png",bytes,"sendPhoto","photo",caption,mapOf("reply_markup" to markup))
+                return
+            } catch(_:UneditableMessage) {
+                upload("report.png",bytes,"sendPhoto","photo",caption,mapOf("reply_markup" to markup))
+                return
+            } catch(_:RejectedPhoto) { /* Telegram explicitly rejected the image. */ }
+        }
+        if(id!=null) {
+            val text=m.getString("text")
+            if(wasPhoto && text.length<=1024) {
+                try { post("editMessageCaption",mapOf("chat_id" to chat,"message_id" to id.toString(),"caption" to text,"parse_mode" to "HTML","reply_markup" to markup));return }
+                catch(_:UneditableMessage) { }
+            } else if(!wasPhoto && postEdit(mapOf("chat_id" to chat,"message_id" to id.toString(),"text" to text,"parse_mode" to "HTML","reply_markup" to markup),::post)) return
+        }
+        deliverPage(m,chat,::post)
+    }
+
+    private fun handleButton(q:JSONObject) {
+        callbackPage(q,chat,Store.state.value,System.currentTimeMillis(),
+            { page,id,photo -> deliverReport(page.message(),id,photo) },
+            { id -> post("answerCallbackQuery",mapOf("callback_query_id" to id)) })
+    }
     private fun poll() {
         if (disabled || !verified || token.isEmpty() || chat.isEmpty()) { Thread.sleep(5_000); return }
         val p = prefs(app)
@@ -153,7 +193,7 @@ object Telegram {
             if(disabled || !verified) return
             val callback=u.optJSONObject("callback_query")
             val msg=u.optJSONObject("message")
-            if(callback!=null) callbackPage(callback,chat,Store.state.value,System.currentTimeMillis(),::post)
+            if(callback!=null) handleButton(callback)
             else if(privateOwner(msg,chat) && msg?.optJSONObject("from")?.optString("id")==chat)
                 command(msg.optString("text").trim().substringBefore('@').lowercase())
             p.edit().putLong("offset", u.getLong("update_id") + 1).commit()
@@ -221,13 +261,15 @@ object Telegram {
         return body(c)
     }
 
-    private fun upload(name: String, bytes: ByteArray, method: String = "sendDocument", field: String = "document", caption: String = "") {
+    private fun upload(name: String, bytes: ByteArray, method: String = "sendDocument", field: String = "document", caption: String = "", extra: Map<String,String> = emptyMap()):String {
+        check(!disabled && verified)
         val b = "----taxi" + System.nanoTime()
         val c = URL("https://api.telegram.org/bot$token/$method").openConnection() as HttpURLConnection
         c.connectTimeout = 10_000; c.readTimeout = 60_000; c.requestMethod = "POST"; c.doOutput = true
         c.setRequestProperty("Content-Type", "multipart/form-data; boundary=$b")
         c.outputStream.use { o ->
             o.write("--$b\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n$chat\r\n".toByteArray())
+            for((k,v) in extra) o.write("--$b\r\nContent-Disposition: form-data; name=\"$k\"\r\n\r\n$v\r\n".toByteArray())
             if (caption.isNotEmpty()) {
                 o.write("--$b\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n$caption\r\n".toByteArray())
                 o.write("--$b\r\nContent-Disposition: form-data; name=\"parse_mode\"\r\n\r\nHTML\r\n".toByteArray())
@@ -235,7 +277,7 @@ object Telegram {
             o.write("--$b\r\nContent-Disposition: form-data; name=\"$field\"; filename=\"$name\"\r\nContent-Type: ${if (field == "photo") "image/png" else "application/octet-stream"}\r\n\r\n".toByteArray())
             o.write(bytes); o.write("\r\n--$b--\r\n".toByteArray())
         }
-        body(c)
+        return body(c)
     }
 
     private fun body(c: HttpURLConnection): String {
@@ -243,6 +285,7 @@ object Telegram {
             if(c.responseCode!=200) {
                 val description=c.errorStream?.bufferedReader()?.use { it.readText() }.orEmpty()
                 if(c.responseCode==400 && (description.contains("message to edit not found") || description.contains("message can't be edited"))) throw UneditableMessage()
+                if(c.responseCode==400 && (description.contains("PHOTO_INVALID") || description.contains("IMAGE_PROCESS_FAILED") || description.contains("PHOTO_EXT_INVALID"))) throw RejectedPhoto()
                 if(c.responseCode==400 && description.contains("message is not modified")) return "{}"
                 if(c.responseCode==400 && description.contains("query is too old")) return "{}"
                 error("Telegram HTTP ${c.responseCode}")

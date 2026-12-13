@@ -2,12 +2,12 @@ package taxi.battle
 
 import java.util.Locale
 
-internal data class BotPage(val text: String, val buttons: List<Pair<String,String>>, val fullWidthRows: Int = 0)
+internal data class BotPage(val text: String, val buttons: List<Pair<String,String>>, val fullWidthRows: Int = 0, val picture: ReportArt.Card? = null, val caption: String = "")
 private val menu = listOf("Смена" to "shift", "Статистика" to "today", "Заказы" to "history")
 private val periods = FinancePeriod.entries.filter { it !in listOf(FinancePeriod.SHIFT,FinancePeriod.CUSTOM) }.map { it.title to it.key } + ("Завершённые" to "closed")
-private fun cash(value: Long?) = value?.let(::rubK) ?: "—"
-private fun distance(m: Long?) = m?.let { java.math.BigDecimal.valueOf(it,3).stripTrailingZeros().toPlainString().replace('.',',')+" км" } ?: "—"
-private fun duration(s: Long?) = s?.takeIf { it>=0 }?.let {
+internal fun cash(value: Long?) = value?.let(::rubK) ?: "—"
+internal fun distance(m: Long?) = m?.let { java.math.BigDecimal.valueOf(it,3).stripTrailingZeros().toPlainString().replace('.',',')+" км" } ?: "—"
+internal fun duration(s: Long?) = s?.takeIf { it>=0 }?.let {
     listOf(it/3600 to "ч", it/60%60 to "мин", it%60 to "с")
         .filter { part -> part.first>0 }.joinToString(" ") { part -> "${part.first} ${part.second}" }.ifEmpty { "0 с" }
 } ?: "—"
@@ -20,11 +20,11 @@ private fun orderCount(n:Int) = "$n " + when {
     n%10 in 2..4 -> "заказа"
     else -> "заказов"
 }
-private fun safeTariff(value:String?) = value?.takeIf { it in listOf("Эконом","Комфорт","Комфорт+","Комфорт плюс","Бизнес","Business","Premier","Детский","Минивэн","Грузовой","Доставка","Курьер","Вместе","Межгород") } ?: "—"
+internal fun safeTariff(value:String?) = value?.takeIf { it in listOf("Эконом","Комфорт","Комфорт+","Комфорт плюс","Бизнес","Business","Premier","Детский","Минивэн","Грузовой","Доставка","Курьер","Вместе","Межгород") } ?: "—"
 internal val Order.reportVerified get() = checked && !repaired && kotlin.math.abs(fare-held-payout)<=EPS &&
     (finalPayout==null || kotlin.math.abs(finalPayout-income)<=EPS)
 
-private fun goalBlock(sh:Shift, st:ShiftStats, now:Long, compact:Boolean=false):String = buildString {
+internal fun goalBlock(sh:Shift, st:ShiftStats, now:Long, compact:Boolean=false):String = buildString {
     if(compact) append("🎯 <b>Цель</b> · ") else appendLine("🎯 <b>ДОСТИЖЕНИЕ ЦЕЛИ</b>\n")
     if(sh.goal<=0) { append("Цель не задана"); return@buildString }
     val percent=100.0*st.net/sh.goal
@@ -91,7 +91,7 @@ internal fun State.orderSummary(o:Order,sh:Shift,now:Long,purchaseCovered:Boolea
         if(purchaseCovered) append("\n<b>Покупка смены окупилась</b> · "+cash(sh.buyCost))
         append("\n\n"+goalBlock(sh,st,now,compact=true))
     }
-    return BotPage(body,listOf("🧾 Детали заказа" to "detail:"+o.id,"📊 Анализ смены" to "shift:"+sh.id,"📈 Моя статистика" to "today"))
+    return BotPage(body,listOf("🧾 Детали заказа" to "detail:"+o.id,"📊 Анализ смены" to "shift:"+sh.id,"📈 Моя статистика" to "today"),picture=orderArt(o,sh,st,now,ordinal,purchaseCovered),caption="🚕 ${safeTariff(o.tariff)} · Заказ №$ordinal\nВыплата: ${cash(o.income)}\nСмена: ${cash(st.net)}\nДо цели: ${rub((sh.goal-st.net).coerceAtLeast(0))}")
 }
 
 internal fun orderPage(o: Order, details: Boolean=false): BotPage {
@@ -126,7 +126,7 @@ internal fun orderPage(o: Order, details: Boolean=false): BotPage {
 
 internal fun State.shiftPage(sh:Shift, now:Long, title:String="Смена"):BotPage {
     val s=stats(sh,now)
-    return BotPage(shiftBlock(sh,s,title)+divider+goalBlock(sh,s,now),menu)
+    return BotPage(shiftBlock(sh,s,title)+divider+goalBlock(sh,s,now),menu,picture=shiftArt(sh,s,now,title),caption="$title · ${orderCount(s.orders)}\nПосле расходов: ${cash(s.net)}")
 }
 
 internal fun State.botPage(action:String, now:Long):BotPage? {
@@ -151,10 +151,11 @@ internal fun State.botPage(action:String, now:Long):BotPage? {
     if(action=="shift") return active?.let { shiftPage(it,now) } ?: BotPage("Активной смены нет.",menu)
     if(action.startsWith("detail:") || action.startsWith("order:")) {
         val id=action.substringAfter(':').toLongOrNull() ?: return null
-        return orders.singleOrNull { it.id==id }?.let { if(action.startsWith("detail:")) orderPage(it,true) else { val o=it; shifts.singleOrNull { sh -> sh.id==o.shiftId }?.let { sh -> orderSummary(o,sh,now) } ?: orderPage(o) } } ?: BotPage("Заказ отсутствует в истории.",menu)
+        return orders.singleOrNull { it.id==id }?.let { if(action.startsWith("detail:")) orderPage(it,true).copy(picture=detailArt(it,now),caption="🧾 Детали заказа · ${cash(it.income)}") else { val o=it; shifts.singleOrNull { sh -> sh.id==o.shiftId }?.let { sh -> orderSummary(o,sh,now) } ?: orderPage(o) } } ?: BotPage("Заказ отсутствует в истории.",menu)
     }
-    val title=periods.firstOrNull { it.second==action }?.first ?: return null
-    val selected=if(action=="closed") shifts.filter { it.end!=null } else FinancePeriod.entries.single { it.key==action }.select(this,now)
+    val rolling=when(action) { "days7" -> 7; "days30" -> 30; else -> null }
+    val title=rolling?.let { "Последние $it дней" } ?: periods.firstOrNull { it.second==action }?.first ?: return null
+    val selected=if(rolling!=null) { val day=java.time.Instant.ofEpochMilli(now).atOffset(java.time.ZoneOffset.ofHours(3)).toLocalDate(); FinancePeriod.CUSTOM.select(this,now,day.minusDays(rolling-1L),day) } else if(action=="closed") shifts.filter { it.end!=null } else FinancePeriod.entries.single { it.key==action }.select(this,now)
     val base=active ?: shifts.maxByOrNull { it.start }
     val norm=base?.let { sh -> sh.historicalBaseline?.let { it to sh.histNormN } ?: histNorm(sh) }
     val totals=finance(selected,now)
@@ -165,5 +166,5 @@ internal fun State.botPage(action:String, now:Long):BotPage? {
         appendLine()
         appendLine("Личная цель текущей смены ${cash(active?.goal)}")
         append("Историческая норма за смену: "+(norm?.let { "${cash(it.first)} по ${it.second} сопоставимым сменам" } ?: "недостаточно истории"))
-    },periods + listOf("Смена" to "shift","Заказы" to "history"))
+    },listOf("7 дней" to "days7","30 дней" to "days30")+periods + listOf("Смена" to "shift","Заказы" to "history"),picture=statsArt(selected,now,title),caption="📈 Моя статистика · $title")
 }

@@ -40,12 +40,29 @@ internal fun verifyCollectedStorage(ctx: Context, token: UUID, verifyRestart: Bo
             check(pairingOwner(privateMessage,"synthetic","other")==null)
             privateMessage.getJSONObject("chat").put("type","group")
             check(pairingOwner(privateMessage,"synthetic",null)==null)
-            callbackPage(query("99","detail:${o.id}"),owner,state,o.endAt!!,fake)
-            check(calls.size==1)
-            for(action in listOf("detail:${o.id}","shift","today","week","month","closed")) {
-                callbackPage(query(owner,action),owner,state,o.endAt!!,fake)
-                check(calls.takeLast(2).map { it.first }==listOf("editMessageText","answerCallbackQuery"))
+            val rendered=mutableListOf<BotPage>()
+            fun press(id:String,action:String) {
+                val callback=query(id,action)
+                callback.getJSONObject("message").put("photo",org.json.JSONArray())
+                callbackPage(callback,owner,state,o.endAt!!,{ page,msgId,photo ->
+                    check(msgId==1L && photo)
+                    val m=page.message()
+                    val art=m.getJSONObject("picture").reportCard()
+                    check(art==page.picture)
+                    check(ReportArt.png(art).size>1000)
+                    rendered+=page
+                },{check(it=="callback")})
             }
+            press("99","detail:${o.id}")
+            check(rendered.isEmpty())
+            val home=state.orderSummary(o,state.shifts.single(),o.endAt!!).withOrigin(o.id)
+            for((_,action) in home.buttons) {
+                press(owner,action)
+                val page=rendered.last()
+                press(owner,page.buttons.single { it.second=="order:${o.id}" }.second)
+                check(rendered.last().caption==home.caption)
+            }
+            for(period in listOf("days7","days30","month","all")) press(owner,period)
             val sh=state.shifts.single()
             store.periodic(sh.start+3*HOUR-1)
             check(store.peek()==null)

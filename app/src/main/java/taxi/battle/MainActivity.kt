@@ -796,6 +796,11 @@ private fun SettingsTab(s: State) {
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Heading("Telegram")
+            var graphics by remember { mutableStateOf(Telegram.prefs(ctx).getBoolean("graphics",true)) }
+            Row(horizontalArrangement=Arrangement.spacedBy(8.dp)) {
+                for ((name,value) in listOf("Графические отчёты" to true,"Текстовые отчёты" to false))
+                    Chip(name,graphics==value) { graphics=value; Telegram.prefs(ctx).edit().putBoolean("graphics",value).apply() }
+            }
             val workMode by AutoService.working.collectAsState()
             if (!workMode) Note("В тестовом режиме Telegram приостановлен. Очередь сохранена.") else {
                 Note("Отправка отчётов включается в рабочем режиме. Для привязки нажмите «Подключить», затем следуйте подсказке.")

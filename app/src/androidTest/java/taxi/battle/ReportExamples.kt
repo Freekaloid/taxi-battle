@@ -12,6 +12,15 @@ internal fun renderReportExamples(ctx: Context): String {
     fun metric(k:String,v:String,t:Int=ReportArt.ink)=ReportArt.Metric(k,v,t)
     fun bar(k:String,v:String,n:Double?,t:Int=g)=ReportArt.Bar(k,v,n,t)
     fun pt(h:Double,k:Long)=ReportArt.Point(h,k.toDouble())
+    val empty=State()
+    for(key in listOf("days7","days30","month","all")){
+        val page=requireNotNull(empty.botPage(key,System.currentTimeMillis()))
+        val picture=requireNotNull(page.picture)
+        val message=page.message()
+        check(message.getJSONObject("picture").reportCard()==picture)
+        File(ctx.filesDir,"empty-$key.png").writeBytes(ReportArt.png(picture))
+        File(ctx.filesDir,"empty-$key.json").writeText(message.toString())
+    }
     val stamp="ДЕМО  ·  01:28"
     val order=ReportArt.Card("Комфорт   /   Заказ №1",stamp,listOf(
         ReportArt.Hero("Выплата за заказ","+1 405,73 ₽",g,"Пассажир  1 606,00 ₽"),

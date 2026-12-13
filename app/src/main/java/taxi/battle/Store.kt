@@ -178,7 +178,7 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
         val milestone="purchase:${shift.id}"
         val covered=s.purchaseCoveredBy(o,shift) && !d.rawQuery(
             "SELECT 1 FROM telegram_events WHERE event=?",arrayOf(milestone)).use { it.moveToFirst() }
-        if(event(d,"order:${o.id}",s.orderSummary(o,shift,now,covered)) && covered) {
+        if(event(d,"order:${o.id}",s.orderSummary(o,shift,now,covered).withOrigin(o.id)) && covered) {
             d.execSQL("INSERT INTO telegram_events(event) VALUES(?)",arrayOf(milestone))
         }
     }
