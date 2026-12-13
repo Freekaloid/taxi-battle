@@ -441,7 +441,7 @@ fun State.importReport(text: String, newId: () -> Long): ImportResult {
     val fresh = mutableListOf<Row>()
     val newEntries = mutableListOf<Pair<Long, Entry>>()
 
-    for (line in text.removePrefix("﻿").lineSequence().drop(1).filter { it.isNotBlank() }) {
+    for (line in text.removePrefix("\uFEFF").lineSequence().drop(1).filter { it.isNotBlank() }) {
         // ponytail: без поддержки кавычек — строка с «;» внутри адреса даст не 27 колонок и будет пропущена (и посчитана).
         val c = line.split(';')
         val money = c.size == 27 && (c[22].isNotBlank() || c[26].isNotBlank())

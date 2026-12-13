@@ -374,13 +374,31 @@ class AutoService : AccessibilityService() {
         }
         val selectedDay = if (start == PilotScreen.CARD) null else {
             targetType = Target.COMPLETED
-            val row = arrived(PilotScreen.HISTORY).completed ?: halt(PilotStop.ORDER_MISSING)
-            val date = historyDay(row.parts,System.currentTimeMillis())
-            clickRoute(row)
-            date
+            val history = try { arrived(PilotScreen.HISTORY) } catch (e: Halt) {
+                if (e.causeCode != PilotStop.ORDER_MISSING) throw e
+                null
+            }
+            if (history != null) {
+                val row = history.completed ?: halt(PilotStop.ORDER_MISSING)
+                val date = historyDay(row.parts,System.currentTimeMillis())
+                clickRoute(row)
+                date
+            } else {
+                val row = russianFrame().historyCompleted() ?: halt(PilotStop.ORDER_MISSING)
+                val fresh = russianFrame().historyCompleted() ?: halt(PilotStop.ORDER_MISSING)
+                if (fresh.bounds() != row.bounds()) conflict(TraceCode.TARGET_BOUNDS_CHANGED)
+                tapRow(fresh)
+                null
+            }
         }
-        arrived(PilotScreen.CARD)
-        val complete = readSheet()
+        val nativeCard = try { arrived(PilotScreen.CARD); true } catch (e: Halt) {
+            if (e.causeCode != PilotStop.READ) throw e
+            false
+        }
+        val complete = if (nativeCard) readSheet() else {
+            readVisibleCard()
+            false
+        }
         val assessed = preview.value?.copy(historyDate = selectedDay)
         preview.value = assessed
         checkContext()
@@ -394,7 +412,7 @@ class AutoService : AccessibilityService() {
         }
         committed = outcome == PilotStop.SAVED
         // Сбой возврата не должен прятать запрос даты: иначе собранная карточка теряется.
-        val failed = try { returnHome(); null } catch (e: Halt) { e }
+        val failed = try { if (nativeCard) returnHome() else returnFromVisibleCard(); null } catch (e: Halt) { e }
         if(failed != null && outcome != PilotStop.DATE) throw failed
         if(outcome != PilotStop.DONE) halt(outcome)
     }
@@ -402,7 +420,7 @@ class AutoService : AccessibilityService() {
     private suspend fun entryScreen(): PilotScreen {
         // До первого жеста весь экран читается целиком: при управлении текущим заказом сбор не начинается.
         // Открытая карточка завершённого заказа исключена — там те же слова встречаются как подписи этапов.
-        if (!route().confirmedCompletedCard) russianFrame()
+        if (!route().confirmedCompletedCard && russianFrame().historyCompleted() != null) return PilotScreen.HISTORY
         repeat(3) { attempt ->
             val view = route()
             when {
@@ -449,10 +467,19 @@ class AutoService : AccessibilityService() {
                 // требуется только до первого жеста; дальше ограничивают шесть прокруток и проверки окна.
                 if (scrolls == 0 && !profileEvidence) halt(PilotStop.PROFILE_CHANGED)
                 if (history != null) {
-                    val current = russianFrame().label("История заказов") ?: halt(PilotStop.HISTORY_MISSING)
-                    if (current.bounds()!=history.bounds()) halt(PilotStop.MOVED)
-                    tapRow(current)
-                    return
+                    targetType = Target.HISTORY
+                    var previous = history.bounds()
+                    repeat(4) {
+                        val current = russianFrame().label("История заказов") ?: halt(PilotStop.HISTORY_MISSING)
+                        val box = current.bounds()
+                        if (box == previous) {
+                            tapRow(current)
+                            return
+                        }
+                        trace?.add(event(TraceCode.TARGET_BOUNDS_CHANGED).copy(bounds = box, delta = box - previous))
+                        previous = box
+                    }
+                    halt(PilotStop.MOVED)
                 }
                 if (scrolls >= 6) halt(PilotStop.HISTORY_MISSING)
                 val top = frame.h / 4
@@ -523,7 +550,8 @@ class AutoService : AccessibilityService() {
     private suspend fun arrived(screen: PilotScreen): RouteView {
         expected=screen
         phase=Phase.AFTER_GESTURE
-        repeat(25) {
+        // Карточка после первого открытия подгружает карту и анимацию дольше трёх секунд.
+        repeat(50) {
             delay(120)
             val v=route()
             if(v.screen==screen) {
@@ -680,6 +708,76 @@ class AutoService : AccessibilityService() {
         val final=data.assess(Store.state.value,System.currentTimeMillis(),opened,true)
         preview.value=final
         return final.review?.complete==true
+    }
+
+    private fun PilotFrame.cardText() = lines.filter { it.cx < w / 2 }
+
+    private fun PilotFrame.hasCardText(): Boolean {
+        val rows = cardText()
+        val labels = rows.map { it.norm }.toSet()
+        return (norm("Завершён") in labels && rows.any { readCardHeader(it.text) != null }) ||
+            (norm("Ваш доход") in labels && (norm("Завершён") in labels || norm("Расчёт стоимости") in labels)) ||
+            RouteView.sections.count { norm(it) in labels } >= 2 ||
+            listOf("Номер заказа", "Длительность поездки", "Пробег", "Тариф").count { norm(it) in labels } >= 2
+    }
+
+    private suspend fun readVisibleCard() {
+        val data = RouteCard()
+        var frame = russianFrame()
+        if (!frame.hasCardText()) halt(PilotStop.READ)
+        repeat(8) {
+            phase = Phase.CARD
+            val rows = frame.cardText()
+            data.ingestVisibleText(rows)
+            val assessment = data.assess(Store.state.value, System.currentTimeMillis())
+            preview.value = assessment
+            trace?.add(event(TraceCode.CARD_FIELDS).copy(fieldMask = assessment.fieldMask()))
+            val anchor = rows.lastOrNull { it.norm in (RouteView.sections + listOf("Ваш доход","Номер заказа","Пробег","Тариф")).map(::norm) }
+                ?: return
+            val x = anchor.cx
+            val bottom = anchor.cy
+            val top = maxOf(frame.h / 6, bottom - frame.h / 2)
+            if (bottom - top < frame.h / 8) return
+            clearPath(x, top, bottom)
+            val path = Path().apply { moveTo(x.toFloat(),bottom.toFloat()); lineTo(x.toFloat(),top.toFloat()) }
+            if (!gesture(path,380)) halt(PilotStop.MOVED)
+            delay(400)
+            val next = russianFrame()
+            if (!next.hasCardText()) halt(PilotStop.READ)
+            if (next.cardText() == rows) return
+            frame = next
+        }
+    }
+
+    private suspend fun returnFromVisibleCard() {
+        targetType = Target.RETURN
+        var frame = russianFrame()
+        repeat(3) {
+            if (frame.historyCompleted() != null) return@repeat
+            // After Back the verified sheet can collapse to its status strip above the map.
+            val collapsed = it > 0 && frame.cardText().singleOrNull { line -> line.norm == norm("Завершён") }
+                ?.let { status -> status.cy > frame.h * .8 && status.cx < frame.w / 4 } == true
+            if (!frame.hasCardText() && !collapsed) halt(PilotStop.SCREEN)
+            checkContext()
+            if (!performGlobalAction(GLOBAL_ACTION_BACK)) halt(PilotStop.SCREEN)
+            trace?.add(event(TraceCode.ROUTE_BACK))
+            delay(500)
+            frame = russianFrame()
+        }
+        if (frame.historyCompleted() == null) halt(PilotStop.SCREEN)
+        checkContext()
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) halt(PilotStop.SCREEN)
+        trace?.add(event(TraceCode.ROUTE_BACK))
+        delay(500)
+        val profile = russianFrame()
+        val orders = profile.label("Заказы")?.takeIf { it.cx < profile.w / 4 && it.cy > profile.h * .75 } ?: halt(PilotStop.SCREEN)
+        val fresh = russianFrame().label("Заказы") ?: halt(PilotStop.SCREEN)
+        if (fresh.bounds() != orders.bounds()) conflict(TraceCode.TARGET_BOUNDS_CHANGED)
+        tapRow(fresh)
+        delay(500)
+        val home = russianFrame()
+        if (route().screen != PilotScreen.HOME && home.label("Выйти на линию") == null &&
+            home.label("Уйти с линии") == null && home.label("Выйти с линии") == null) halt(PilotStop.HOME_UNCONFIRMED)
     }
 
     private suspend fun returnHome() {

@@ -51,8 +51,9 @@ internal class RouteView(val items: List<RouteItem>, val w: Int, val h: Int) {
         items.any { it.inside(panel) && it.parts.any { part -> part.equals("Завершён",true) || part.equals("Завершен",true) } }
     } == true
     val screen: PilotScreen? get() = when {
+        // В истории Яндекс Про видны нижние вкладки «Заказы» и «Профиль», поэтому история проверяется первой.
+        completed != null && profilePanel != null -> PilotScreen.HISTORY
         profile!=null && orders!=null -> if (profilePanel!=null) PilotScreen.PROFILE else PilotScreen.HOME
-        completed!=null && profilePanel!=null -> PilotScreen.HISTORY
         cardPanel?.let { panel -> items.any { it.inside(panel) && (it.title in cardSigns || readCardHeader(it.title)!=null) } }==true -> PilotScreen.CARD
         else -> null
     }

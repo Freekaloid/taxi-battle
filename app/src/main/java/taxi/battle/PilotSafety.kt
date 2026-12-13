@@ -47,6 +47,11 @@ internal enum class PilotScreen { HOME, PROFILE, HISTORY, CARD }
 internal data class PilotFrame(val lines: List<OcrLine>, val w: Int, val h: Int) {
     fun label(value: String) = lines.singleOrNull { it.norm == norm(value) }
     fun completed() = lines.filter { it.cx > w / 2 && it.cy > h * .15 && it.norm == norm("Завершён") }.minByOrNull { it.cy }
+    fun historyCompleted(): OcrLine? {
+        val heading = label("Все заказы") ?: label("История заказов") ?: return null
+        if (heading.cy > h / 4) return null
+        return completed()
+    }
 
     companion object {
         fun dangerous(text: String): Boolean {

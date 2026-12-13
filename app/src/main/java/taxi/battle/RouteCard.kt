@@ -39,7 +39,37 @@ internal class RouteCard {
     fun ingest(v:RouteView) {
         val panel=v.cardPanel ?: halt(PilotStop.SCREEN)
         val rows=v.items.filter { it.inside(panel) }
-        for(r in v.items) for(line in r.parts) readCardHeader(line)?.let {
+        ingestRows(v.items, rows)
+    }
+
+    fun ingestVisibleText(lines: List<OcrLine>) {
+        val rows = lines.map { RouteItem(emptyList(), it.bounds(), it.text, false, false, false) }
+        ingestRows(rows, rows)
+        // OCR иногда возвращает «Ваш доход 544,32 ₽» одной строкой: отделяем известную подпись от суммы.
+        for (row in lines) {
+            val text = row.text.replace('\u00a0', ' ').replace('\u202f', ' ').trim()
+            val label = financial.sortedByDescending(String::length).firstOrNull { caption ->
+                text.length > caption.length && text.startsWith(caption, ignoreCase = true) &&
+                    !text[caption.length].isLetterOrDigit()
+            } ?: continue
+            val rest = text.substring(label.length).trim().trimStart('—', '–', '-', ':', ' ')
+            if (rest.isEmpty()) continue
+            (signedKopecks(rest) ?: signedKopecks("$rest ₽"))?.let { save(label, it.toString()) }
+        }
+        // OCR can separate the currency glyph or attach it to the amount as Cyrillic Р.
+        // Accept a number only on the same baseline as an explicit financial caption.
+        val amount = Regex("""^[+−–-]?\s*(?:\d{1,3}(?:[ \u00a0\u202f]\d{3})+|\d+)(?:[.,]\d{2})?\s*[₽РPрp]?$""")
+        for (row in lines) {
+            val label = financial.singleOrNull { sameCaption(it, row.text) } ?: continue
+            val value = lines.singleOrNull { it.left >= row.right && amount.matches(it.text.trim()) &&
+                abs(it.cy - row.cy) <= minOf(it.bottom-it.top,row.bottom-row.top)/2 } ?: continue
+            val numeric = value.text.trim().trimEnd('₽','Р','P','р','p').trimEnd()
+            signedKopecks("$numeric ₽")?.let { save(label,it.toString()) }
+        }
+    }
+
+    private fun ingestRows(all: List<RouteItem>, rows: List<RouteItem>) {
+        for(r in all) for(line in r.parts) readCardHeader(line)?.let {
             if(header!=null && header!=it) halt(PilotStop.MOVED)
             header=it
         }

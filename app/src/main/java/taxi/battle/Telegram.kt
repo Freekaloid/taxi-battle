@@ -112,8 +112,8 @@ object Telegram {
     /** Четыре таблицы и полная история одним JSON. */
     fun sendExport() {
         val s = Store.state.value
-        sendFile("orders.csv", "﻿" + s.ordersCsv()); sendFile("shifts.csv", "﻿" + s.shiftsCsv())
-        sendFile("expenses.csv", "﻿" + s.expensesCsv()); sendFile("vehicles.csv", "﻿" + s.vehiclesCsv())
+        sendFile("orders.csv", "\uFEFF" + s.ordersCsv()); sendFile("shifts.csv", "\uFEFF" + s.shiftsCsv())
+        sendFile("expenses.csv", "\uFEFF" + s.expensesCsv()); sendFile("vehicles.csv", "\uFEFF" + s.vehiclesCsv())
         sendFile("rabstvo-yandexa-history.json", Store.fullJson(s))
     }
 

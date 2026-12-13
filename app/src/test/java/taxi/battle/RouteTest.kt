@@ -21,6 +21,28 @@ class RouteTest {
         assertEquals(done,v.completed)
         assertNull(RouteView(listOf(page,cancelled),2000,1200).completed)
     }
+    @Test fun historyWithBottomTabsStaysHistory() {
+        val heading=row(1,"Все заказы").copy(box=Bounds(800,80,1200,160))
+        val done=row(2,"12:10\nСевастопольский проспект, 26с1\nЗавершён")
+        val tabs=listOf(row(3,"Профиль").copy(box=Bounds(1600,1000,1900,1100)),
+            row(4,"Заказы").copy(box=Bounds(10,1000,300,1100)))
+        assertEquals(PilotScreen.HISTORY,RouteView(listOf(page,heading,done)+tabs,2000,1200).screen)
+    }
+    @Test fun visibleTextParsesMergedCaptionAndAmount() {
+        val card=RouteCard()
+        fun line(text:String,y:Int)=OcrLine(text,60,y,900,y+30)
+        card.ingestVisibleText(listOf(
+            line("Ваш доход 544,32 ₽",400),
+            line("Оплата от пассажира 782 ₽",500),
+            line("Комиссия и услуги сервиса −120,50 ₽",600),
+            line("Итого 544,32 ₽",700)))
+        val fields=card.assess(State(),0).review!!.fields
+        assertEquals(54432L, signedKopecks("544,32 ₽"))
+        assertEquals("544,32 ₽",fields["Ваш доход"])
+        assertEquals("782 ₽",fields["Оплата от пассажира"])
+        assertEquals("−120,50 ₽",fields["Комиссия и услуги сервиса"])
+        assertEquals("544,32 ₽",fields["Итого"])
+    }
     @Test fun ambiguousCompletedRowDoesNotClick() {
         val done=row(2,"10:05\nЗавершён")
         assertNull(RouteView(listOf(page,done,done.copy(path=listOf(0,3))),2000,1200).completed)

@@ -145,7 +145,7 @@ private fun App() {
                 Field("Плановое окончание, ЧЧ:ММ", end, { end = it }, number = false)
             }
         }
-        is Dlg.OrderForm -> OrderDialog(d) { dlg = null }
+        is Dlg.OrderForm -> OrderDialog(s, d) { dlg = null }
         is Dlg.Report -> AlertDialog(onDismissRequest = { dlg = null }, containerColor = PANEL, confirmButton = { TextButton({ dlg = null }) { Text("Закрыть", color = GOLD) } },
             text = { Text(d.text, Modifier.verticalScroll(rememberScrollState()), color = INK, fontSize = 15.sp) })
         null -> Unit
@@ -977,7 +977,7 @@ private fun EntryDialog(shiftId: Long, close: () -> Unit) {
 }
 
 @Composable
-private fun OrderDialog(d: Dlg.OrderForm, close: () -> Unit) {
+private fun OrderDialog(state: State, d: Dlg.OrderForm, close: () -> Unit) {
     val ctx = LocalContext.current
     val o = d.order
     val det = d.loose?.d
@@ -1021,7 +1021,7 @@ private fun OrderDialog(d: Dlg.OrderForm, close: () -> Unit) {
         if (mismatch) Text("Оплата минус удержания не равна «Итого»: заказ останется с пометкой «проверить».", color = WARN)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) { Field("Номер заказа", number, { number = it }, Modifier.weight(1f)); Field("Тариф", tariff, { tariff = it }, Modifier.weight(1f), number = false) }
         // Исправление распознавания в одно касание: известные тарифы и способы оплаты — кнопками.
-        val known = (listOf("Эконом", "Комфорт", "Комфорт+", "Бизнес") + Store.state.value.orders.mapNotNull { it.tariff }).distinct()
+        val known = (listOf("Эконом", "Комфорт", "Комфорт+", "Бизнес") + state.orders.mapNotNull { it.tariff }).distinct()
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) { known.forEach { t -> Chip(t, tariff == t) { tariff = t } } }
         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             listOf("Безналичные", "Наличные", "Корпоративный").forEach { m -> Chip(m, pay == m) { pay = if (pay == m) "" else m } }
