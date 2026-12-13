@@ -10,7 +10,6 @@ import kotlin.math.abs
 
 private val moscow = ZoneOffset.ofHours(3)
 private val header = Regex("""^(\d{1,2}\.\d{1,2}\.\d{4}|\d{1,2} [а-яё]+(?: \d{4})?)\s*[·,|]\s*(\d{1,2}:\d{2})(?:\s*[·|].*)?$""", RegexOption.IGNORE_CASE)
-private val numberLabel = Regex("""^(?:номер заказа|заказ №)\s*[:№]?\s*(\d{6,12})$""", RegexOption.IGNORE_CASE)
 private val dates = listOf("d.M.uuuu", "d MMMM uuuu").map {
     DateTimeFormatter.ofPattern(it, Locale.forLanguageTag("ru")).withResolverStyle(ResolverStyle.STRICT)
 }
@@ -23,32 +22,6 @@ internal fun readCardHeader(line: String): CardHeader? {
     val parts = match.groupValues[2].split(':').map(String::toInt)
     val time = runCatching { LocalTime.of(parts[0],parts[1]) }.getOrNull() ?: return null
     return CardHeader(date, dates.firstNotNullOfOrNull { runCatching { LocalDate.parse(date,it) }.getOrNull() }, time.toSecondOfDay()/60)
-}
-
-// Only digits attached to the order label can enter the preview.
-internal fun labelledNumbers(lines: List<OcrLine>): Set<String> = buildSet {
-    for (line in lines) {
-        numberLabel.matchEntire(line.text.trim())?.let { add(it.groupValues[1]) }
-        if (line.norm == norm("Номер заказа")) {
-            val candidates = lines.filter { it.text.matches(Regex("""\d{6,12}""")) &&
-                (abs(it.cy-line.cy) < (line.bottom-line.top)/2 ||
-                    (abs(it.cx-line.cx) < 70 && abs(it.cy-line.cy) <= (line.bottom-line.top)*2)) }
-            candidates.forEach { add(it.text) }
-        }
-    }
-}
-
-internal fun verifiedTimeline(lines: List<OcrLine>, width: Int): Timeline? {
-    val t = timeline(lines,width) ?: return null
-    val steps = listOf("Создан" to t.created,"Выехал" to t.departed,"На месте" to t.arrived,"В пути" to t.picked,"Выполнено" to t.done)
-    for ((label, seconds) in steps) {
-        if (seconds !in 0..86399) return null
-        val time = LocalTime.ofSecondOfDay(seconds.toLong()).format(DateTimeFormatter.ofPattern("HH:mm:ss"))
-        val row = lines.singleOrNull { it.norm.startsWith(norm(label)) } ?: return null
-        if (lines.none { it.cx > width*.28 && it.text.trim().padStart(8,'0') == time &&
-                    abs(it.cy-row.cy) <= (row.bottom-row.top)/2 }) return null
-    }
-    return t
 }
 
 internal data class PilotCard(
@@ -150,8 +123,3 @@ internal data class PreviewField(val name: String, val value: String?, val doubt
     }
 }
 
-// Both side effects live behind the same gate; a failed commit cannot queue a report.
-internal fun finishPilot(dryRun: Boolean, assessment: PilotAssessment, save: () -> Order, report: (Order) -> Unit) {
-    if (dryRun || assessment.issues.isNotEmpty()) return
-    report(save())
-}

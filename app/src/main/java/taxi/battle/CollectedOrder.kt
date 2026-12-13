@@ -81,7 +81,7 @@ internal fun PilotAssessment.resolve(state: State, now: Long, confirmed: LocalDa
     val match = matches.singleOrNull() ?: return stop(PilotStop.NO_SHIFT)
     // An open shift alone cannot establish the year of an undated historical trip.
     val shift = match.third
-    if (shift.id == 1796562285408L) return stop(PilotStop.NO_SHIFT) // Тестовая смена владельца.
+    if (shift.test) return stop(PilotStop.NO_SHIFT)
     val live = state.active?.id == shift.id && now in shift.start..shift.plannedEnd
     if (fixed == null && shift.end == null) {
         val created = match.second.getValue("created")

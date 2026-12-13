@@ -56,7 +56,7 @@ class CollectedOrderTest {
     }
     @Test fun tabletTestShiftRejectsWorkingOrder() {
         assertEquals(PilotStop.NO_SHIFT,candidate.copy(historyDate=jan).resolve(
-            State(shifts=listOf(shift.copy(id=1796562285408L))),midnight+DAY).code)
+            State(shifts=listOf(shift.copy(test=true))),midnight+DAY).code)
     }
     @Test fun anonymousOrLooseOrderRequiresReview() {
         val s=State(shifts=listOf(shift))

@@ -17,7 +17,6 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import taxi.battle.RussianLabels
 import taxi.battle.Bounds
 import taxi.battle.OcrLine
-import taxi.battle.navBar
 import taxi.battle.norm
 import java.util.concurrent.TimeUnit
 
@@ -121,7 +120,7 @@ class NavigationProbe : Instrumentation() {
             check(ui.rootInActiveWindow?.windowId == root.windowId)
             val start = SystemClock.elapsedRealtime()
             val lines = read(snap)
-            result.putString("live","w=${snap.width} h=${snap.height} ms=${SystemClock.elapsedRealtime()-start} lines=${lines.size} profileNode=$rect nav=${navBar(lines,snap.width,snap.height)!=null}")
+            result.putString("live","w=${snap.width} h=${snap.height} ms=${SystemClock.elapsedRealtime()-start} lines=${lines.size} profileNode=$rect")
             for ((i,label) in vocabulary.withIndex()) {
                 result.putString("live$i","exact=${lines.count { it.text==label }} norm=${lines.count { it.norm==norm(label) }} substring=${lines.count { norm(label) in it.norm }}")
             }

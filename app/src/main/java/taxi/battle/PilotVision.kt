@@ -120,30 +120,3 @@ internal class RussianLabels : AutoCloseable {
     override fun close() { engine?.recycle(); engine = null }
 }
 
-@Suppress("DEPRECATION")
-internal fun navigationNodes(root: AccessibilityNodeInfo?, window: Int): List<NavNode> {
-    if (root == null) halt(PilotStop.WINDOW)
-    val found = mutableListOf<NavNode>()
-    var visited = 0
-    fun visit(n: AccessibilityNodeInfo, depth: Int) {
-        try {
-            if (n.windowId != window || n.packageName?.toString() != AutoService.YP) halt(PilotStop.WINDOW)
-            if (++visited > 1024 || depth > 64) halt(PilotStop.SCREEN)
-            val text = n.text?.toString().orEmpty()
-            val desc = n.contentDescription?.toString().orEmpty()
-            if (n.isVisibleToUser && (PilotFrame.dangerous(text) || PilotFrame.dangerous(desc))) halt(PilotStop.WORK)
-            for (label in NavLabel.entries) {
-                val t = sameCaption(text,label.caption)
-                val d = sameCaption(desc,label.caption)
-                if (t || d) {
-                    val r = Rect().also(n::getBoundsInScreen)
-                    found += NavNode(label,Bounds(r.left,r.top,r.right,r.bottom),n.isVisibleToUser,n.isEnabled,
-                        n.isClickable,window,t,d,n.viewIdResourceName!=null)
-                }
-            }
-            for (i in 0 until n.childCount) visit(n.getChild(i) ?: halt(PilotStop.SCREEN),depth+1)
-        } finally { n.recycle() }
-    }
-    visit(root,0)
-    return found
-}

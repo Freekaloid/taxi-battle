@@ -59,7 +59,6 @@ class AutoService : AccessibilityService() {
     private val scope = MainScope()
     private val client = lazy { TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS) }
     private val recognizer by client
-    private var lastOverlayActivity = 0L
     private val measuredSizes = mutableMapOf<ButtonState, ButtonSize>()
     private var buttonState = ButtonState.READY
     private val russian = RussianLabels()
@@ -81,8 +80,6 @@ class AutoService : AccessibilityService() {
     private var targetType = Target.PROFILE
     private var expected = PilotScreen.HOME
     private var buttonWindowId: Int? = null
-    private var lookSources: MutableSet<Source>? = null
-    private var duringOcr = false
     private var awaitingLabelLayout = false
     private var overlayBefore: Bounds? = null
     private fun now() = SystemClock.elapsedRealtime()
@@ -130,13 +127,13 @@ class AutoService : AccessibilityService() {
         }
         if (datePrompt != null && e.packageName?.toString() == YP && e.text.any { PilotFrame.dangerous(it.toString()) }) datePrompt?.dismiss()
         if (job?.isActive != true) return
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && e.packageName?.toString() == YP &&
+            e.text.any { PilotFrame.dangerous(it.toString()) }) { stop(PilotStop.WORK); return }
         revision++
         val source = sourceOf(e.packageName, packageName)
-        if (source == Source.OWN) lastOverlayActivity = now()
-        lookSources?.add(source)
         trace?.add(event(TraceCode.ACCESSIBILITY).copy(source = source,
             ownOverlay = overlayMatch(e.windowId, buttonWindowId),
-            eventType = e.eventType, eventUptime = e.eventTime, revision = revision, duringOcr = duringOcr))
+            eventType = e.eventType, eventUptime = e.eventTime, revision = revision))
         if (activeWindow()?.id != windowId) stop(PilotStop.WINDOW)
     }
 
@@ -215,7 +212,6 @@ class AutoService : AccessibilityService() {
             if (previous != null) {
                 val current = bounds(v)
                 if (awaitingLabelLayout || current != previous) {
-                    lastOverlayActivity = now()
                     trace?.add(event(TraceCode.OVERLAY_LAYOUT).copy(bounds = current, delta = current - previous))
                     overlayBefore = current
                     awaitingLabelLayout = false
@@ -246,7 +242,6 @@ class AutoService : AccessibilityService() {
     private fun label(state: ButtonState) {
         buttonState = state
         awaitingLabelLayout = true
-        lastOverlayActivity = now()
         subtitle?.text = state.label
         trace?.add(event(TraceCode.LABEL_UPDATED).copy(buttonState = state, bounds = button?.let(::bounds)))
     }
@@ -262,7 +257,6 @@ class AutoService : AccessibilityService() {
             PilotStop.DATE -> ButtonState.DATE
             PilotStop.PARTIAL -> ButtonState.INCOMPLETE
             PilotStop.DONE -> ButtonState.SUCCESS
-            PilotStop.ERROR, PilotStop.OCR_INIT -> ButtonState.INCOMPLETE
             PilotStop.USER, PilotStop.WINDOW, PilotStop.WORK -> ButtonState.STOPPED
             else -> ButtonState.INCOMPLETE
         })
@@ -385,22 +379,30 @@ class AutoService : AccessibilityService() {
             clickRoute(row)
             date
         }
-        val card = arrived(PilotScreen.CARD, allowOcrCard=true)
-        val complete = if(card.screen == PilotScreen.CARD) readSheet() else { scanOcrCard(look()); false }
+        arrived(PilotScreen.CARD)
+        val complete = readSheet()
         val assessed = preview.value?.copy(historyDate = selectedDay)
         preview.value = assessed
         checkContext()
         val outcome = when {
             !complete || assessed == null -> PilotStop.PARTIAL
-            workingAtStart && working.value -> Store.saveCollected(assessed,System.currentTimeMillis())
+            // База и резервная копия — вне главного потока; запись не прерывается остановкой.
+            workingAtStart && working.value -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+                Store.saveCollected(assessed,System.currentTimeMillis())
+            }
             else -> PilotStop.DONE
         }
         committed = outcome == PilotStop.SAVED
-        returnHome()
+        // Сбой возврата не должен прятать запрос даты: иначе собранная карточка теряется.
+        val failed = try { returnHome(); null } catch (e: Halt) { e }
+        if(failed != null && outcome != PilotStop.DATE) throw failed
         if(outcome != PilotStop.DONE) halt(outcome)
     }
 
     private suspend fun entryScreen(): PilotScreen {
+        // До первого жеста весь экран читается целиком: при управлении текущим заказом сбор не начинается.
+        // Открытая карточка завершённого заказа исключена — там те же слова встречаются как подписи этапов.
+        if (!route().confirmedCompletedCard) russianFrame()
         repeat(3) { attempt ->
             val view = route()
             when {
@@ -505,24 +507,21 @@ class AutoService : AccessibilityService() {
     private fun route(screen: PilotScreen? = null): RouteView {
         checkContext()
         val v=readRoute(rootInActiveWindow,windowId)
+        if(v.busy) halt(PilotStop.WORK)
         if(screen!=null && v.screen!=screen) halt(PilotStop.SCREEN)
         return v
     }
 
-    private suspend fun arrived(screen: PilotScreen, allowOcrCard: Boolean=false): RouteView {
+    private suspend fun arrived(screen: PilotScreen): RouteView {
         expected=screen
         phase=Phase.AFTER_GESTURE
-        repeat(10) {
+        repeat(25) {
             delay(120)
             val v=route()
             if(v.screen==screen) {
                 trace?.add(event(TraceCode.SCREEN_CHECK).copy(observed=Observation.CONFIRMED))
                 return v
             }
-        }
-        if(allowOcrCard) {
-            look().requireScreen(screen,checkGlobalDanger=false)
-            return route()
         }
         halt(when(screen) { PilotScreen.HOME -> PilotStop.HOME_UNCONFIRMED; PilotScreen.PROFILE -> PilotStop.PROFILE_CHANGED; PilotScreen.HISTORY -> PilotStop.ORDER_MISSING; PilotScreen.CARD -> PilotStop.READ })
     }
@@ -705,159 +704,10 @@ class AutoService : AccessibilityService() {
         arrived(PilotScreen.HOME)
     }
 
-    private suspend fun scanOcrCard(initial: PilotFrame) {
-        var frame=initial
-        var cost: Parsed? = null; var details: Parsed? = null; var tips: Long? = null
-        val headers = mutableSetOf<CardHeader>()
-        val numbers = mutableSetOf<String>()
-        val taxes = mutableSetOf<Long>()
-        var scan = CardScan()
-        var column = emptyList<Long>()                 // столбец сумм, склеенный из окончательных снимков
-        var stages: Timeline? = null                   // раскрытая «Длительность поездки»
-        val opened = HashSet<String>()
-        var scrolls = 0
-        var pastMeters = false
-        while (true) {
-            phase = Phase.CARD
-            val s = frame
-            val left = s.left
-            val costBefore = cost
-            headers += left.mapNotNull { readCardHeader(it.text) }
-            numbers += labelledNumbers(left)
-            left.filter { it.norm.startsWith(norm("Удержание налогов")) }.forEach { label ->
-                val row = left.filter { abs(it.cy-label.cy) <= (label.bottom-label.top)/2 }
-                row.flatMap { moneyIn(it.text) }.singleOrNull()?.let { taxes += it }
-            }
-            val p = parse(left.map { it.text })
-            // Свёрнутый расчёт по порядку строк; «Итого» больше расчётного — разница это чаевые.
-            // Запасной вариант — пять сошедшихся сумм. «Последние пять как есть» не берём: даёт сдвиг, если «Итого» обрезано краем.
-            if (tips == null) {
-                val cc = collapsedCost(left, s.w, s.h)
-                if (cc != null) {
-                    if (cost?.cost?.let { it.fare != cc.first.fare || it.total != cc.first.total } == true)
-                        conflict(TraceCode.COST_CONFLICT)
-                    cost = Parsed(cc.first, null)
-                    tips = cc.second
-                } else if (cost == null && p.cost != null) cost = Parsed(p.cost, null)
-            }
-            // Детали собираются по частям: номер и тариф выше, пробег — под временем поездки.
-            val d = p.details
-            if (d != null) {
-                val o = details?.details
-                if (o != null && o.number != d.number) conflict(TraceCode.NUMBER_CONFLICT)
-                details = Parsed(null, if (o == null) d else o.copy(tariff = o.tariff ?: d.tariff, meters = o.meters ?: d.meters, durationSec = o.durationSec ?: d.durationSec, payment = o.payment ?: d.payment))
-            }
-            // Баллы: лояльность — строка выше «Расчёта стоимости» (у «Ваш доход»); узнаём по месту, подпись OCR читает ненадёжно.
-            // Баллы приоритета (ниже, в «Деталях заказа») не учитываем.
-            val sc = scanCard(left, s.h)
-            scan += sc.copy(priority = null, loyalty = if (costBefore == null) sc.priority ?: sc.loyalty else null)
-            verifiedTimeline(left, s.w)?.let { latest ->
-                if (stages != null && latest != stages) conflict(TraceCode.TIMELINE_CONFLICT)
-                stages = latest
-            }
-            fun assessment(): PilotAssessment {
-                val c = cost?.cost
-                val a = c?.let { cardExtra(it.fare,it.service,it.park,scan) } ?: CardExtra()
-                val b = tips?.let { knownTips -> c?.takeIf { it.checked }?.let {
-                    cardBreakdown(column,it.copy(total=it.total+knownTips))
-                } }
-                val extra = a.copy(surge=b?.surge ?: a.surge, commissionPct=a.commissionPct ?: b?.commissionPct,
-                    commission=b?.commission ?: a.commission, modeFee=b?.modeFee ?: a.modeFee, vat=b?.vat ?: a.vat)
-                return PilotCard(headers.singleOrNull(), stages, numbers.singleOrNull(), details?.details,
-                    c, tips, extra, headers.size>1 || numbers.size>1 || taxes.size>1, taxes.singleOrNull())
-                    .assess(Store.state.value,System.currentTimeMillis())
-            }
-            preview.value = assessment()
-            // Раскрываем только после того, как сумма снята: раскрытый расчёт уже не сходится пятью числами подряд.
-            val collapsed = collapsedRows(left, s.w, s.h)
-            if (cost != null) {
-                val row = collapsed.lastOrNull { rowKey(it, left) !in opened }
-                if (row != null) {
-                    if (opened.size >= 12) halt(PilotStop.LIMIT)
-                    val key = rowKey(row, left)
-                    opened += key
-                    frame = act(PilotScreen.CARD, PilotScreen.CARD, Target.DETAIL, matches = { f ->
-                        collapsedRows(f.left, f.w, f.h).count { rowKey(it, f.left) == key }
-                    }) { f ->
-                        collapsedRows(f.left, f.w, f.h).singleOrNull { rowKey(it, f.left) == key }
-                    }
-                    continue
-                }
-            }
-            // На этом снимке свёрнутого больше нет — его содержимое окончательное, добавляем столбец сумм.
-            column = stitch(column, amountColumn(left, s.w))
-            // Способ оплаты — строка под пробегом; латинские двойники «Наличных» не ловятся, поэтому ещё и по похожести.
-            val dd = details?.details
-            val pay = if (dd != null && dd.payment == null) paymentIn(left) else null
-            if (dd != null && pay != null) details = Parsed(null, dd.copy(payment = pay))
-            preview.value = assessment()
-            // Время поездки раскрыто, пробег и оплата видны — ниже в карточке ничего нужного нет, возвращаемся.
-            // Если оплату не узнали, после пробега листаем ещё один раз и всё равно заканчиваем.
-            if (cost != null && stages != null && details?.details?.meters != null) {
-                if (details?.details?.payment != null || pastMeters) break
-                pastMeters = true
-            }
-            if (++scrolls > 8) halt(PilotStop.LIMIT)
-            frame = act(PilotScreen.CARD, PilotScreen.CARD, Target.SCROLL, scroll = true) { it.cardAnchor() }
-        }
-        checkContext()
-        // OCR-only fallback supplies a partial preview. Only verified native details can be committed.
-    }
-
-    /** Ключ строки для «уже раскрывали»: подпись на той же высоте + сумма. Координаты меняются при прокрутке, ключ — нет. */
-    private fun rowKey(row: OcrLine, left: List<OcrLine>) =
-        left.filter { it.cx < row.cx && abs(it.cy - row.cy) < 30 }.joinToString(" ") { it.norm } + "|" + row.text.filter { it.isDigit() }
-
     // ---------- Глаза и руки ----------
 
     private class Capture {
         var copyMs: Long? = null
-    }
-
-    private suspend fun look(): PilotFrame {
-        checkContext()
-        val version = revision
-        val started = now()
-        trace?.add(event(TraceCode.PROTECTED_CAPTURE_START))
-        val sources = mutableSetOf<Source>()
-        lookSources = sources
-        val capture = Capture()
-        var bitmap: Bitmap? = null
-        var screenshotEnd: Long? = null
-        var ocrMs: Long? = null
-        var checked: LookMetrics? = null
-        var lineCount: Int? = null
-        var failures = emptyList<TraceCode>()
-        try {
-            val b = try { screenshot(capture) } finally { screenshotEnd = now() } ?: halt(PilotStop.READ)
-            bitmap = b
-            checkContext()
-            val own = button?.let { v ->
-                val xy = IntArray(2)
-                v.getLocationOnScreen(xy)
-                Rect(xy[0], xy[1], xy[0]+v.width, xy[1]+v.height)
-            }
-            val ocrStart = now()
-            duringOcr = true
-            val recognized = try { ocr(b) } finally { ocrMs = now() - ocrStart; duringOcr = false }
-            val lines = recognized.filter { own?.contains(it.cx, it.cy) != true }
-            checkContext()
-            checkContext()
-            val end = now()
-            lineCount = lines.size
-            checked = LookMetrics(started, end, screenshotEnd?.let { it-started-(capture.copyMs ?: 0) },
-                capture.copyMs, ocrMs, version, revision, sources)
-            failures = checked.failures().filter { it == TraceCode.FRAME_STALE }
-            if (failures.isNotEmpty()) halt(PilotStop.MOVED)
-            return PilotFrame(lines, b.width, b.height)
-        } finally {
-            lookSources = null
-            val metrics = checked ?: LookMetrics(started, now(), screenshotEnd?.let { it-started-(capture.copyMs ?: 0) },
-                capture.copyMs, ocrMs, version, revision, sources)
-            trace?.add(event(TraceCode.LOOK).copy(look = metrics, countBefore = lineCount, countAfter = lineCount))
-            failures.forEach { trace?.add(event(it)) }
-            bitmap?.recycle()
-        }
     }
 
     /** Снимок экрана; Android не даёт снимать чаще ~3 раз в секунду — при отказе одна повторная попытка. */
@@ -892,39 +742,6 @@ class AutoService : AccessibilityService() {
                 c.resume(t.textBlocks.flatMap { it.lines }.mapNotNull { l -> l.boundingBox?.let { OcrLine(l.text, it.left, it.top, it.right, it.bottom) } })
             }
             .addOnFailureListener { c.resume(emptyList()) }
-    }
-
-    private suspend fun act(from: PilotScreen, to: PilotScreen,
-                            type: Target, matches: (PilotFrame) -> Int = { 0 },
-                            scroll: Boolean = false, target: (PilotFrame) -> OcrLine?): PilotFrame {
-        targetType = type
-        expected = from
-        phase = Phase.VERIFY_FRAME
-        val fresh = look()
-        phase = Phase.COMPARE
-        val row = target(fresh) ?: halt(PilotStop.READ)
-        if(matches(fresh)>1) halt(PilotStop.READ)
-        val x = row.cx.toFloat()
-        val y = row.cy.toFloat()
-        val end = if (scroll) y - fresh.h * 0.18f else y
-        if (end < fresh.h * 0.08f || x !in 0f..fresh.w.toFloat() || y >= fresh.h) halt(PilotStop.SCREEN)
-        val corridor = Rect(row.cx, end.toInt(), row.cx + 1, row.cy + 1)
-        val active = activeWindow() ?: halt(PilotStop.WINDOW)
-        if (windows.any { w -> w.layer > active.layer &&
-                Rect.intersects(corridor, Rect().also(w::getBoundsInScreen)) }) halt(PilotStop.WINDOW)
-        if(fresh.lines.any { PilotFrame.dangerous(it.text) && row.cx in it.left..it.right && it.top<=row.cy && it.bottom>=end }) halt(PilotStop.WORK)
-        clearPath(row.cx,end.toInt(),row.cy)
-        val path = Path().apply { moveTo(x, y); if (scroll) lineTo(x, end) }
-        checkContext()
-        phase = Phase.DISPATCH
-        if (!gesture(path, if (scroll) 300 else 60)) halt(PilotStop.MOVED)
-        phase = Phase.AFTER_GESTURE
-        expected = to
-        delay(400)
-        val after = look()
-        after.requireScreen(to,checkGlobalDanger=false)
-        if (after == fresh) halt(PilotStop.STALLED)
-        return after
     }
 
     private suspend fun gesture(p: Path, ms: Long): Boolean {

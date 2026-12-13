@@ -34,9 +34,10 @@ internal fun BotPage.withOrigin(id:Long?):BotPage {
     return copy(buttons=if(buttons.any { it.second==back || it.second=="detail:$id" }) links else links+("← К заказу" to back))
 }
 
-internal fun sendNext(store:OrderStore,deliver:(JSONObject)->Unit):Boolean {
+/** Сетевой сбой оставляет сообщение в очереди. Любая другая ошибка повторится на каждой попытке, поэтому такое сообщение пропускается. */
+internal fun sendNext(store:OrderStore,dropped:(Exception)->Unit={},deliver:(JSONObject)->Unit):Boolean {
     val (id,message)=store.peek() ?: return false
-    deliver(message)
+    try { deliver(message) } catch(e:java.io.IOException) { throw e } catch(e:Exception) { dropped(e) }
     store.sent(id)
     return true
 }
@@ -132,7 +133,7 @@ object Telegram {
     private fun drain() {
         if (disabled || !verified || token.isEmpty() || chat.isEmpty()) return
         while (!disabled && verified) {
-            val delivered=sendNext(Store) { m ->
+            val delivered=sendNext(Store,{ status.value="Telegram не принял одно сообщение, оно пропущено." }) { m ->
                 val key=m.optString("event")
                 if(key.startsWith("interval:") && key.substringAfter(':').substringBefore(':').toLongOrNull()!=Store.state.value.active?.id)
                     return@sendNext
@@ -193,9 +194,12 @@ object Telegram {
             if(disabled || !verified) return
             val callback=u.optJSONObject("callback_query")
             val msg=u.optJSONObject("message")
-            if(callback!=null) handleButton(callback)
-            else if(privateOwner(msg,chat) && msg?.optJSONObject("from")?.optString("id")==chat)
-                command(msg.optString("text").trim().substringBefore('@').lowercase())
+            // Сетевой сбой — повтор с того же обновления; иначе обновление пропускается, чтобы не зациклить опрос.
+            try {
+                if(callback!=null) handleButton(callback)
+                else if(privateOwner(msg,chat) && msg?.optJSONObject("from")?.optString("id")==chat)
+                    command(msg.optString("text").trim().substringBefore('@').lowercase())
+            } catch(e:java.io.IOException) { throw e } catch(_:Exception) { }
             p.edit().putLong("offset", u.getLong("update_id") + 1).commit()
         }
     }
@@ -250,7 +254,7 @@ object Telegram {
     }
 
     private fun post(method:String,params:Map<String,String>) {
-        if(disabled || !verified) error("Telegram paused")
+        if(disabled || !verified) throw java.io.IOException("Telegram paused")
         call(method,*params.toList().toTypedArray())
     }
 
@@ -262,7 +266,7 @@ object Telegram {
     }
 
     private fun upload(name: String, bytes: ByteArray, method: String = "sendDocument", field: String = "document", caption: String = "", extra: Map<String,String> = emptyMap()):String {
-        check(!disabled && verified)
+        if(disabled || !verified) throw java.io.IOException("Telegram paused")
         val b = "----taxi" + System.nanoTime()
         val c = URL("https://api.telegram.org/bot$token/$method").openConnection() as HttpURLConnection
         c.connectTimeout = 10_000; c.readTimeout = 60_000; c.requestMethod = "POST"; c.doOutput = true
@@ -288,7 +292,8 @@ object Telegram {
                 if(c.responseCode==400 && (description.contains("PHOTO_INVALID") || description.contains("IMAGE_PROCESS_FAILED") || description.contains("PHOTO_EXT_INVALID"))) throw RejectedPhoto()
                 if(c.responseCode==400 && description.contains("message is not modified")) return "{}"
                 if(c.responseCode==400 && description.contains("query is too old")) return "{}"
-                error("Telegram HTTP ${c.responseCode}")
+                if(c.responseCode==400 || c.responseCode==413) error("Telegram HTTP ${c.responseCode}")
+                throw java.io.IOException("Telegram HTTP ${c.responseCode}")
             }
             return c.inputStream.bufferedReader().use { it.readText() }.also { check(JSONObject(it).optBoolean("ok")) }
         } finally { c.disconnect() }

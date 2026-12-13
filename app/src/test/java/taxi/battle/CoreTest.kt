@@ -354,112 +354,10 @@ class CoreTest {
 
     private fun l(text: String, cx: Int, cy: Int) = OcrLine(text, cx - 60, cy - 15, cx + 60, cy + 15)
 
-    @Test fun autopilotRecognizesYandexProScreens() {
-        assertEquals("заказов", norm("3aka3oB"))
-        assertEquals("завершен", norm("3aBepwëH"))
-        // Главный экран: подписи нижней панели латинскими двойниками.
-        val main = listOf(l("Bыйти на линию", 500, 900), l("3aka3ы", 200, 1077), l("Npeg3aka3ы", 600, 1077), l("Деньги", 1000, 1077), l("Чaты", 1400, 1077), l("Npoфиль", 1800, 1077))
-        val nav = navBar(main, 2000, 1200)!!
-        assertEquals(1800, nav.last().cx); assertEquals(200, nav.first().cx)
-        assertNull(navBar(listOf(l("Завершить", 500, 1000), l("Позвонить", 900, 1000)), 2000, 1200))   // идёт заказ — панели нет
-        // Профиль: «История заказов», но не «Предзаказы» внизу.
-        val profile = listOf(l("Фотоконтроль", 250, 218), l("McTopuя 3aka3oB", 270, 376), l("Яндекс Гараж", 250, 521), l("Npeg3aka3ы", 600, 1077))
-        assertEquals(376, historyItem(profile, 1200)!!.cy)
-        // Искажённая надпись узнаётся по похожести, нечитаемая — по соседу сверху («Фотоконтроль»).
-        assertEquals(376, historyItem(listOf(l("OoTokoHTpoль", 250, 218), l("McTopnя 3akasob", 270, 376)), 1200)!!.cy)
-        assertEquals(376, historyItem(listOf(l("OoTokoHTpoль", 250, 218), l("~~~", 260, 376), l("ЯHgekc Гapaж", 255, 521)), 1200)!!.cy)
-        // Видны пункты ниже «Истории» — проскочили, листать назад; видны пункты выше — вперёд.
-        assertEquals(-1, historyDirection(listOf(l("Яндекс Заправки", 280, 400), l("Промокоды", 230, 700)), 1200))
-        assertEquals(1, historyDirection(listOf(l("Диагностика", 240, 300)), 1200))
-        // История: верхний «Отменён» пропускается, берётся верхний «Завершён».
-        val hist = listOf(l("14:41", 165, 365), l("3aBepwëH", 1840, 382), l("13:57", 165, 492), l("3aBepweH", 1840, 509), l("OTMeHëH", 1850, 255))
-        assertTrue(looksLikeHistory(hist, 2000))
-        assertEquals(382, firstCompleted(hist, 2000, 1200)!!.cy)
-        // «Завершён» не узнан: верхняя строка со временем, кроме отменённой.
-        val blurred = listOf(l("11:49", 165, 300), l("OTMeHëH", 1850, 310), l("14:41", 165, 365), l("?a?ep???", 1840, 382), l("13:57", 165, 492))
-        assertEquals(365, firstCompleted(blurred, 2000, 1200)!!.cy)
-        // Карточка: время из строки с датой, не часы статус-бара и не длительность.
-        assertEquals("14:41", cardTime(listOf(l("22:36", 50, 24), l("4 gekaбpя · 14:41 · KoMфopT+", 250, 582))))
-        assertNull(cardTime(listOf(l("22:36", 50, 24), l("Длительность поездки 39:49", 250, 830))))
-    }
-
-    @Test fun autopilotReadsExpandedOrderCard() {
-        assertEquals(listOf(162900L), moneyIn("1 629 ₽"))
-        assertEquals(listOf(41365L), moneyIn("-413,65 P v"))
-        assertEquals(listOf(113390L), moneyIn("1 133,9 ₽"))
-        assertEquals(listOf(21.42, 25.42), percentsIn("3a 3akа3 · 21,42% oт 1 629 ₽; c HДC · KoMиccия cнижeнa c 25,42%"))
-        // Свёрнутые блоки: стрелка «v» после суммы; строка со стрелкой «>» (переход) не трогается.
-        val collapsed = listOf(l("Ha4иcлeния пo 3aka3y", 300, 820), l("1 133,9 ₽ >", 860, 820), l("Onлaтa oт naccaжиpa", 300, 1090), l("1 629 ₽ v", 860, 1090))
-        assertEquals(listOf(1090), collapsedRows(collapsed, 2000, 1200).map { it.cy })
-        // Раскрытая карточка 893019 по частям, как её видит OCR.
-        val screen1 = listOf(l("Заказ", 120, 530), l("1 629 ₽", 870, 530), l("Цена", 110, 605), l("1 289 ₽", 880, 605), l("Noвышeнный cnpoc", 200, 678), l("340 ₽", 890, 678),
-            l("KoMиccия и ycлyги cepвиca", 360, 802), l("-413,65 ₽", 845, 802), l("-348,98 ₽", 850, 928),
-            l("3a 3akа3 · 21,42% oт 1 629 ₽; c HДC · KoMиccия", 370, 985), l("cнижeнa c 25,42% блaгoдapя ypoвню", 400, 1019), l("-348,98 ₽", 865, 1015))
-        val screen2 = listOf(l("-64,67 ₽", 860, 292), l("Peжим дoxoдa · 3,97% oт 1 629 ₽; c HДC", 330, 366), l("-64,67 ₽", 873, 366),
-            l("-16,29 ₽", 855, 490), l("1% oт cтoимocти 3aka3a", 620, 618), l("-16,29 ₽", 876, 618), l("-65,16 ₽", 855, 742))
-        val screen3 = listOf(l("-286,05 ₽", 866, 571), l("-62,93 ₽", 873, 643), l("Бaллы npиopитeтa", 200, 997), l("+1", 940, 997))
-        val scan = scanCard(screen1, 1200) + scanCard(screen2, 1200) + scanCard(screen3, 1200)
-        assertEquals(340_00L, scan.surge)
-        assertEquals(1, scan.priority)
-        val x = cardExtra(1629_00, 413_65, 16_29, scan)
-        assertEquals(21.42, x.commissionPct!!, 0.001)
-        assertEquals(25.42, x.commissionBasePct!!, 0.001)
-        assertEquals(348_98L, x.commission)
-        assertNull(x.modeFee)
-        assertEquals(62_93L, x.vat)
-        val o = Order(1, 1, 1629_00, 413_65, 16_29, 65_16, 1133_90, commissionPct = x.commissionPct, commissionBasePct = x.commissionBasePct)
-        assertEquals(65_16L, o.loyaltySaving)                                // 4% от 1 629 ₽ — столько сэкономил уровень
-    }
-
-    @Test fun autopilotReadsCardByTemplate() {
-        // Столбец сумм: только строки «сумма ₽» справа, суммы внутри подписей не берутся.
-        val col = amountColumn(listOf(l("Oплaтa oт naccaжиpa", 300, 80), l("1 629 ₽ ^", 880, 80), l("Peжим дoxoдa · 3,97% oт 1 629 ₽; c HДC", 330, 175),
-            l("-64,67 ₽", 873, 175), l("-413,65 P ˄", 860, 280)), 2000)
-        assertEquals(listOf(1629_00L, 64_67L, 413_65L), col)
-        // Снимки при прокрутке: сначала остаток свёрнутого вида (Начисления, свёрнутые «Оплата» и «Комиссия»), потом раскрытые.
-        val pre = listOf(1133_90L, 1629_00, 413_65)
-        val a = listOf(1629_00L, 1629_00, 1289_00, 340_00, 413_65, 348_98, 348_98)
-        val b = listOf(348_98L, 348_98, 64_67, 64_67, 16_29, 16_29, 65_16)
-        val c = listOf(16_29L, 65_16, 65_16, 1133_90, 1629_00, 16_29, 64_67, 286_05, 62_93, 65_16)
-        val seq = stitch(stitch(stitch(pre, a), b), c)
-        assertEquals(listOf(16_29L, 16_29, 65_16, 65_16, 1133_90), seq.subList(12, 17))     // склейка без дублей на стыках
-        val x = cardBreakdown(seq, Cost(1629_00, 413_65, 16_29, 65_16, 1133_90, true))!!
-        assertEquals(340_00L, x.surge)
-        assertEquals(348_98L, x.commission)
-        assertEquals(21.42, x.commissionPct!!, 0.001)
-        assertNull(x.modeFee)
-        assertEquals(62_93L, x.vat)
-        // Блок оплаты без строк «Цена» и «Спрос» (не попали на снимок) — спрос неизвестен, а не ноль.
-        assertNull(cardBreakdown(listOf(1629_00L, 413_65, 348_98, 64_67, 16_29, 65_16, 1133_90, 286_05, 62_93), Cost(1629_00, 413_65, 16_29, 65_16, 1133_90, true))?.surge)
-        // Сумма, склеенная OCR с подписью («Цена 1 289 ₽»), тоже попадает в столбец; описание с суммой внутри — нет.
-        assertEquals(listOf(1289_00L, 340_00L), amountColumn(listOf(l("Цeнa                      1 289 ₽", 720, 605), l("Noвышeнный cnpoc       340 ₽", 720, 678),
-            l("3a 3akа3 · 21,42% oт 1 629 ₽; c HДC", 400, 985)), 2000))
-        // Способ оплаты по похожести.
-        assertEquals("Безналичные", paymentIn(listOf(l("Onлaтa", 100, 900), l("Beзнaличныe", 860, 900))))
-        assertEquals("Наличные", paymentIn(listOf(l("Hаличныe", 880, 900))))
-        // Свёрнутый расчёт по порядку строк; «Итого» больше расчётного — разница это чаевые.
-        val folded = listOf(l("Oплaтa oт naccaжиpa", 300, 560), l("1 629 ₽ v", 880, 560), l("KoMиccия и ycлyги", 330, 686), l("-413,65 ₽ v", 860, 686),
-            l("KoMиccия napka", 250, 812), l("-16,29 ₽ v", 870, 812), l("Дpyгиe yдepжaния", 260, 938), l("-65,16 ₽ v", 870, 938))
-        assertNull(collapsedCost(folded, 2000, 1200))                         // «Итого» ещё не видно
-        val (plain, noTips) = collapsedCost(folded + l("1 133,9 ₽ v", 880, 1064), 2000, 1200)!!
-        assertEquals(1133_90L, plain.total); assertEquals(0L, noTips)
-        val (withTips, tips) = collapsedCost(folded + l("1 233,9 ₽ v", 880, 1064), 2000, 1200)!!
-        assertEquals(1133_90L, withTips.total); assertEquals(100_00L, tips)  // 100 ₽ чаевых
-        assertNull(collapsedCost(folded + l("300 ₽ v", 880, 1064), 2000, 1200))   // последняя видна не «Итого» — ждём
-        // Баллы лояльности со стрелкой-переходом.
-        assertEquals(37, scanCard(listOf(l("Бaллы лoяльнocти", 250, 690), l("+37 >", 900, 690)), 1200).loyalty)
-        // Без спроса: «Цена» равна оплате.
-        val calm = listOf(900_00L, 900_00, 900_00, 250_00, 200_00, 200_00, 50_00, 50_00, 9_00, 9_00, 36_00, 36_00, 605_00, 900_00, 9_00, 50_00, 164_00, 36_00, 36_00)
-        assertEquals(0L, cardBreakdown(calm, Cost(900_00, 250_00, 9_00, 36_00, 605_00, true))!!.surge)
-    }
-
     @Test fun autopilotReadsTripStages() {
-        // Раскрытая «Длительность поездки» заказа 893019.
-        val left = listOf(l("Длительность поездки", 220, 112), l("39:49 ^", 880, 112),
-            l("Coздaн", 100, 175), l("14:31:38", 870, 175), l("Bыexaл · +00:09", 150, 211), l("14:31:47", 870, 211),
-            l("Ha мecтe · +10:03", 160, 247), l("14:41:51", 870, 247), l("B пyти · +00:15", 150, 283), l("14:42:06", 870, 283),
-            l("Bыпoлнeнo · +39:49", 170, 319), l("15:21:55", 870, 319), l("Oжидaeмoe вpeмя пoдaчи", 230, 355), l("14:41:05", 870, 355))
-        val t = timeline(left, 2000)!!
+        // Этапы заказа 893019: создан, выехал, на месте, в пути, выполнено, ожидаемая подача.
+        fun sec(h: Int, m: Int, s: Int) = h * 3600 + m * 60 + s
+        val t = Timeline(sec(14, 31, 38), sec(14, 31, 47), sec(14, 41, 51), sec(14, 42, 6), sec(15, 21, 55), sec(14, 41, 5))
         val e = t.epochs(at(15, 30))
         assertEquals(at(15, 21) + 55_000, e["done"])
         assertEquals(at(14, 31) + 38_000, e["created"])
@@ -468,7 +366,6 @@ class CoreTest {
         assertEquals(613L, o.pickupSec)                                      // подача 10:13
         assertEquals(15L, o.waitSec)
         assertEquals(46L, o.lateSec)                                         // на месте на 46 с позже ожидаемого
-        assertNull(timeline(left.take(6), 2000))                             // меньше пяти этапов — не таблица этапов
         // Через полночь: создан 23:55, выполнен 00:40 следующего дня.
         val night = Timeline(23 * 3600 + 55 * 60, 23 * 3600 + 56 * 60, 3600 * 0 + 5 * 60, 7 * 60, 40 * 60, null).epochs(at(25))
         assertEquals(at(23, 55), night["created"]); assertEquals(at(24, 40), night["done"])

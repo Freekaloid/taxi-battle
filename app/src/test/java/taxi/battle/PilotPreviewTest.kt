@@ -65,53 +65,10 @@ class PilotPreviewTest {
         assertNull(a.shift)
         assertTrue(a.issues.any { "несколько" in it })
     }
-    @Test fun numberMustBeLinkedToOrderLabel() {
-        val line=OcrLine("123456",10,10,70,30)
-        assertTrue(labelledNumbers(listOf(line)).isEmpty())
-        assertEquals(setOf("123456"),labelledNumbers(listOf(line,line.copy(text="Номер заказа",top=32,bottom=52))))
-        assertTrue(assess(card.copy(number=null)).issues.isNotEmpty())
-    }
-    @Test fun duplicateBlocksWriteAndReport() {
-        val existing=assess().order(4)
-        val a=assess(s=state.copy(orders=listOf(existing)))
-        assertTrue(a.issues.isNotEmpty())
-        finishPilot(false,a,{error("duplicate write")},{error("duplicate report")})
-    }
     @Test fun incompleteFinancialFieldsStayMissing() {
         val a=assess(card.copy(cost=null,tips=null))
         assertTrue(a.issues.isNotEmpty())
         assertNull(a.fields().single { it.name=="Выплата без чаевых" }.value)
         assertNull(a.fields().single { it.name=="Чаевые" }.value)
-    }
-    @Test fun dryRunSkipsDatabaseWriterEvenWithReadyOrder() {
-        val a=assess()
-        assertTrue(a.issues.isEmpty())
-        finishPilot(true,a,{error("SQLite write")},{error("unexpected report")})
-    }
-    @Test fun dryRunNeverEnqueuesAndDebugBotIgnoresOtherProducers() {
-        val a=assess()
-        var queued=false
-        finishPilot(true,a,{a.order(1)},{queued=true})
-        assertFalse(queued)
-        assertTrue(BuildConfig.DEBUG)
-        Telegram.send("test")
-        Telegram.sendFile("test.txt","test")
-        Telegram.sendPhoto("test.png") { error("must not render") }
-    }
-    @Test fun liveReportOnlyAfterSuccessfulCommit() {
-        val a=assess()
-        val calls=mutableListOf<String>()
-        finishPilot(false,a,{calls+="save"; a.order(42)},{calls+="report";assertEquals(42L,it.id)})
-        assertEquals(listOf("save","report"),calls)
-        assertThrows(IllegalStateException::class.java) {
-            finishPilot(false,a,{error("commit failed")},{fail("sent after failure")})
-        }
-    }
-    @Test fun shuffledTimelineLabelsAreNotTrusted() {
-        val labels=listOf("Создан","Выехал","На месте","В пути","Выполнено")
-        val times=listOf("10:00:00","10:00:10","10:03:20","10:05:00","10:16:40")
-        val lines=labels.indices.flatMap { i -> listOf(OcrLine(labels[i],50,i*50,150,i*50+20),OcrLine(times[i],800,i*50,900,i*50+20)) }
-        assertEquals(t,verifiedTimeline(lines,2000))
-        assertNull(verifiedTimeline(lines.map { if(it.text=="Выполнено") it.copy(text="Создан") else it },2000))
     }
 }

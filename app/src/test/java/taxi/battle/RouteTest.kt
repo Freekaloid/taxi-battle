@@ -32,6 +32,18 @@ class RouteTest {
         assertTrue(view.blocksPath(300,400,400))
         assertTrue(view.blocksPath(300,180,600))
     }
+    @Test fun orderControlAnywhereStopsTheRun() {
+        val accept=row(1,"Принять заказ").copy(box=Bounds(100,300,500,450))
+        assertTrue(RouteView(listOf(accept),2000,1200).busy)
+        assertFalse(RouteView(listOf(page,row(2,"10:05\nЗавершён")),2000,1200).busy)
+        // В открытой карточке истории те же слова — подписи этапов, а не кнопки.
+        val panel=RouteItem(listOf(0),Bounds(0,0,1000,1104),"",false,true,true)
+        fun line(i:Int,s:String)=RouteItem(listOf(0,i),Bounds(0,100+i*60,1000,150+i*60),s,false,false,false)
+        val card=RouteView(listOf(panel,line(0,"Детали заказа"),line(1,"Ожидание пассажира")),2000,1200)
+        assertEquals(PilotScreen.CARD,card.screen)
+        assertFalse(card.busy)
+        assertTrue(RouteView(card.items+RouteItem(listOf(1),Bounds(1200,900,1800,1000),"Принять",true,false,false),2000,1200).busy)
+    }
     @Test fun ordinaryDriverStatusDoesNotStop() {
         assertFalse(PilotFrame.dangerous("Вы на линии"))
         assertTrue(PilotFrame.dangerous("Новый заказ"))

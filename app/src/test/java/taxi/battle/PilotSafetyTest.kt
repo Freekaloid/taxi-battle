@@ -15,33 +15,8 @@ class PilotSafetyTest {
         assertEquals(code, assertThrows(Halt::class.java) { action() }.causeCode)
     }
 
-    @Test fun offlineStartAndStableProfileTarget() {
-        check()
-        assertEquals(profile,home.verifiedTarget(home.copy(),PilotScreen.HOME) { it.label("Профиль") })
-    }
-    @Test fun homeRequiresNavigationOnly() {
-        home.copy(lines=home.lines.dropLast(1)).requireScreen(PilotScreen.HOME)
-    }
-    @Test fun incomingOfferOnOtherSideOfDisplayStopsTap() {
-        val offer = home.copy(lines=home.lines+line("Принять",1500,300))
-        rejects(PilotStop.WORK) { home.verifiedTarget(offer,PilotScreen.HOME) { it.label("Профиль") } }
-    }
-    @Test fun activeTripOverridesOfflineLabel() {
-        rejects(PilotStop.WORK) { home.copy(lines=home.lines+line("Завершить поездку",200,400)).requireScreen(PilotScreen.HOME) }
-    }
     @Test fun otherOrUnknownWindowStopsRun() {
         for (pkg in listOf(null,"ru.yandex.taximeter.extra")) rejects(PilotStop.WINDOW) { check(pkg=pkg) }
-    }
-    @Test fun unrelatedContentDoesNotBlockTarget() {
-        val changed = home.copy(lines=home.lines+line("Диалог",430,320))
-        assertEquals(profile,home.verifiedTarget(changed,PilotScreen.HOME) { it.label("Профиль") })
-    }
-    @Test fun movedTargetRejected() {
-        val moved = home.copy(lines=home.lines.map { if(it==profile) it.copy(top=1040) else it })
-        rejects(PilotStop.MOVED) { home.verifiedTarget(moved,PilotScreen.HOME) { it.label("Профиль") } }
-    }
-    @Test fun missingTargetNeverFallsBackToCoordinates() {
-        rejects(PilotStop.SCREEN) { home.verifiedTarget(home,PilotScreen.HOME) { it.label("История заказов") } }
     }
     @Test fun deadlineIncludesLastMillisecond() {
         check(now=60099)

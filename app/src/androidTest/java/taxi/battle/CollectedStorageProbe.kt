@@ -118,6 +118,9 @@ internal fun verifyCollectedStorage(ctx: Context, token: UUID, verifyRestart: Bo
         check(reopened.state.value==s && reopened.peek()!=null)
         check(runCatching { sendNext(reopened) { throw java.io.IOException("offline") } }.isFailure)
         check(reopened.peek()!=null)
+        // A message Telegram can never accept is dropped instead of blocking the queue.
+        var dropped=0
+        check(sendNext(reopened,{ dropped++ }) { error("Telegram HTTP 400") } && dropped==1 && reopened.peek()==null)
         check(reopened.saveCollected(candidate,now,day)==PilotStop.DUPLICATE)
     } finally {
         workers.shutdownNow()

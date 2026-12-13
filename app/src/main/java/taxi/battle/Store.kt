@@ -193,7 +193,7 @@ open class OrderStore(private val databaseName: String = "taxi.db", private val 
         val d=db ?: return
         val s=state.value
         val sh=s.active ?: return
-        if(!working() || sh.id==1796562285408L) return
+        if(!working() || sh.test) return
         val slot=(now-sh.start)/(3*HOUR)
         if(slot<1) return
         val key="interval:${sh.id}:$slot"

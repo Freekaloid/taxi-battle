@@ -19,6 +19,10 @@ internal class RouteView(val items: List<RouteItem>, val w: Int, val h: Int) {
         x >= b.left && x < b.right && top < b.bottom && bottom >= b.top &&
             (PilotFrame.dangerous(item.caption) || item.parts.any { it in statusControls })
     }
+    /** Управление текущим заказом в любом месте экрана. Внутри карточки истории те же слова — подписи этапов, их не считаем. */
+    val busy get() = (if (screen == PilotScreen.CARD) cardPanel else null).let { card ->
+        items.any { PilotFrame.dangerous(it.caption) && (card == null || !it.inside(card)) }
+    }
     fun unique(label: String) = items.filter { sameCaption(it.caption,label) }.singleOrNull()
     val profile get() = items.filter { row -> row.parts.any { sameCaption(it,"Профиль") } && row.cy > h*.75 }.singleOrNull()
     val orders get() = unique("Заказы")?.takeIf { it.box.left < w*.25 && it.cy > h*.75 }
