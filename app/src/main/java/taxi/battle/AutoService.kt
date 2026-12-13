@@ -445,7 +445,9 @@ class AutoService : AccessibilityService() {
                     listOf("Водитель такси","Рейтинг","Мои сервисы","Достижения","Приоритет","Уровень","История заказов")
                         .any { sameCaption(line.text,it) }
                 }
-                if (!profileEvidence) halt(PilotStop.PROFILE_CHANGED)
+                // Признаки профиля — его шапка. После собственного свайпа она уходит за экран, поэтому
+                // требуется только до первого жеста; дальше ограничивают шесть прокруток и проверки окна.
+                if (scrolls == 0 && !profileEvidence) halt(PilotStop.PROFILE_CHANGED)
                 if (history != null) {
                     val current = russianFrame().label("История заказов") ?: halt(PilotStop.HISTORY_MISSING)
                     if (current.bounds()!=history.bounds()) halt(PilotStop.MOVED)
@@ -476,6 +478,12 @@ class AutoService : AccessibilityService() {
             val stop = view.profileScrollStop(panel, scrolls, content == previousContent)
             val fallback = ocrTarget("История заказов", panel.box)
             val fresh = route()
+            // Контейнер пропал из дерева — не остановка, а повод перейти на чтение экрана в начале цикла.
+            if (fresh.screen != PilotScreen.PROFILE) {
+                if (++refreshed > 2) halt(PilotStop.PROFILE_CHANGED)
+                view = fresh
+                continue
+            }
             val native = fresh.historyTarget()
             if (native != null) {
                 clickRoute(native)
@@ -497,7 +505,7 @@ class AutoService : AccessibilityService() {
             scrolls++
             delay(350)
             view = route()
-            if (view.historyTarget() == null && view.profilePanel?.let { view.profileContent(it) } == content) {
+            if (view.screen == PilotScreen.PROFILE && view.historyTarget() == null && view.profilePanel?.let { view.profileContent(it) } == content) {
                 delay(250)
                 view = route()
             }
