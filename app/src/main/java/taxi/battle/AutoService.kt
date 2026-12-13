@@ -105,6 +105,7 @@ class AutoService : AccessibilityService() {
         loadMode(this)
         running.value = true
         showButton()
+        syncButtonVisibility()
         scope.launch { working.collect { if (!it) datePrompt?.dismiss(); titleView?.text = if(it) "СБОР" else "ТЕСТОВЫЙ · СБОР" } }
     }
 
@@ -237,6 +238,13 @@ class AutoService : AccessibilityService() {
             }
         }
         runCatching { wm().addView(v, lp); button = v; v.visibility = android.view.View.GONE }.onFailure { toast("Не удалось показать кнопку: $it") }
+    }
+
+    private fun syncButtonVisibility() {
+        // После обновления или повторного подключения службы кнопка могла остаться скрытой:
+        // подпись меняется только на событии смены окна, которое в этот момент может не прийти.
+        val pkg = runCatching { rootInActiveWindow?.packageName?.toString() }.getOrNull()
+        button?.visibility = if (pkg == null || pkg == YP) View.VISIBLE else View.GONE
     }
 
     private fun label(state: ButtonState) {
